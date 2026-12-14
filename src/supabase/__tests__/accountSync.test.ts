@@ -8,6 +8,8 @@ import {
 import { AccountSync, type CloudHydrationPayload } from '../accountSync';
 import {
   createHootSupabaseGateway,
+  formatSupabaseError,
+  readDemoAccountConfig,
   readSupabaseEnvConfig,
   type AuthSessionUser,
   type CloudAlertRecord,
@@ -325,5 +327,29 @@ describe('Supabase config & Guest Mode privacy guarantees', () => {
     sync.clearNotice();
     expect(sync.getState().noticeMessage).toBeNull();
     sync.dispose();
+  });
+
+  it('reads optional demo account config and formats Supabase auth/sync errors cleanly', () => {
+    expect(readDemoAccountConfig({})).toBeNull();
+    expect(readDemoAccountConfig({ VITE_DEMO_EMAIL: 'bad-email', VITE_DEMO_PASSWORD: 'pw' })).toBeNull();
+    expect(
+      readDemoAccountConfig({
+        VITE_DEMO_EMAIL: 'demo@hulihoot.app',
+        VITE_DEMO_PASSWORD: 'demo-password-placeholder',
+      }),
+    ).toEqual({
+      email: 'demo@hulihoot.app',
+      password: 'demo-password-placeholder',
+    });
+
+    expect(formatSupabaseError('Invalid login credentials', 'auth')).toBe(
+      'Incorrect email or password.',
+    );
+    expect(formatSupabaseError('Email not confirmed', 'auth')).toBe(
+      'Check your email to confirm your account, then sign in.',
+    );
+    expect(formatSupabaseError("PGRST205 Could not find the table 'public.user_preferences'", 'sync')).toBe(
+      'Cloud sync tables are not set up on Supabase yet.',
+    );
   });
 });

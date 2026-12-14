@@ -114,7 +114,7 @@ function createInitialSnapshot(): HootSnapshot {
     },
     relay: { ...DEFAULT_RELAY_STATE, peers: [] },
     accentColor: 'amber',
-    showLiveHearingPill: true,
+    showLiveHearingPill: false,
     account: {
       configured: true,
       status: 'guest',
@@ -687,7 +687,11 @@ export class MockHootAdapter implements HootController {
       });
     },
 
-    signInWithEmail: async (email: string) => {
+    signInWithEmail: async (
+      email: string,
+      _password: string,
+      options?: { autoEnableSync?: boolean },
+    ) => {
       this.patch({
         account: {
           ...this.snapshot.account,
@@ -697,18 +701,21 @@ export class MockHootAdapter implements HootController {
         },
       });
       await this.delay(250);
+      const nextConsent = Boolean(options?.autoEnableSync || this.snapshot.account.cloudSyncConsent);
       this.patch({
         account: {
           ...this.snapshot.account,
           status: 'authenticated',
           email: email.trim(),
-          syncStatus: this.snapshot.account.cloudSyncConsent ? 'synced' : 'idle',
+          cloudSyncConsent: nextConsent,
+          syncStatus: nextConsent ? 'synced' : 'idle',
+          lastSyncedAtMs: nextConsent ? Date.now() : this.snapshot.account.lastSyncedAtMs,
         },
       });
     },
 
     signUpWithEmail: async (email: string) => {
-      await this.actions.signInWithEmail(email, '');
+      await this.actions.signInWithEmail(email, '', { autoEnableSync: true });
     },
 
     signOut: async () => {

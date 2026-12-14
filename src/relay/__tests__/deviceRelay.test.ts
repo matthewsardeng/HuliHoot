@@ -278,4 +278,44 @@ describe('DeviceRelay routing & presence', () => {
 
     relay.dispose();
   });
+
+  it('normalizes blank device name to This Device and preserves multi-word names', () => {
+    const relay = new DeviceRelay({ deviceId: 'dev-name' });
+    relay.setDeviceName('  Living Room Phone  ');
+    expect(relay.getState().deviceName).toBe('Living Room Phone');
+    relay.setDeviceName('   ');
+    expect(relay.getState().deviceName).toBe('This Device');
+    relay.dispose();
+  });
+
+  it('reports offline error immediately when Supabase transport connects while offline', async () => {
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: false },
+    });
+    try {
+      const relay = new DeviceRelay({
+        deviceId: 'dev-offline',
+        transportFactory: () => ({
+          kind: 'supabase',
+          async connect() {
+            throw new Error('should not be called while offline');
+          },
+          async send() {},
+          async updatePresence() {},
+          async disconnect() {},
+        }),
+      });
+      await relay.joinRoom('K7M4QP');
+      expect(relay.getState().status).toBe('error');
+      expect(relay.getState().errorMessage).toMatch(/offline/i);
+      relay.dispose();
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: origNav,
+      });
+    }
+  });
 });

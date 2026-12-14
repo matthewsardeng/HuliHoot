@@ -5,17 +5,25 @@ import {
   type HootActions,
   type HootController,
   type HootSnapshot,
+  type RelayPeer,
 } from '../../contracts';
 import { STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
 import { HootIcon } from '../icons/HootIcon';
 import { useHootTelemetry } from '../useHoot';
-import { LiveHearingPill } from './LiveHearingPill';
 import { SnoozeControl } from './SnoozeControl';
 
 interface ListenInstrumentProps {
   snapshot: HootSnapshot;
   actions: HootActions;
   controller?: HootController;
+  onOpenPair?: () => void;
+}
+
+function formatPeerNames(peers: readonly RelayPeer[]): string {
+  if (peers.length === 0) return 'Paired device';
+  if (peers.length === 1) return peers[0].name;
+  if (peers.length === 2) return `${peers[0].name} and ${peers[1].name}`;
+  return `${peers[0].name} and ${peers.length - 1} others`;
 }
 
 const WAVE_BAR_COUNT = 48;
@@ -102,12 +110,60 @@ function LiveMeterConnected({ controller, isOn }: { controller: HootController; 
   );
 }
 
-export function ListenInstrument({ snapshot, actions, controller }: ListenInstrumentProps) {
+export function ListenInstrument({
+  snapshot,
+  actions,
+  controller,
+  onOpenPair,
+}: ListenInstrumentProps) {
   const [pending, setPending] = useState(false);
-  const { status, micError, activeAlerts, activeAlert, telemetry, snooze, showLiveHearingPill } = snapshot;
-  const isOn = status !== 'idle' && status !== 'error';
+  const { status, micError, activeAlerts, activeAlert, telemetry, snooze, relay } = snapshot;
+  const isReceiverOnly = relay.role === 'receiver';
+  const isRelayConnected = relay.status === 'connected' || relay.status === 'local_only';
+  const listeningPeers = relay.peers.filter((p) => p.listening);
+  const peerIsListening = listeningPeers.length > 0;
+  const isOn = !isReceiverOnly && status !== 'idle' && status !== 'error';
   const busy = pending || status === 'starting';
-  const copy = STATUS_COPY[status];
+
+  const baseCopy = STATUS_COPY[status];
+  let heroTitle = baseCopy.title;
+  let heroDetail = baseCopy.detail;
+
+  if (isReceiverOnly) {
+    if (!isRelayConnected) {
+      heroTitle = 'Receiver mode';
+      heroDetail = 'Pair with a listening device to receive alerts here.';
+    } else if (peerIsListening) {
+      const names = formatPeerNames(listeningPeers);
+      heroTitle = `${names} ${listeningPeers.length === 1 ? 'is' : 'are'} listening`;
+      heroDetail = 'Alerts from your paired device will appear here.';
+    } else if (relay.peers.length > 0) {
+      heroTitle = 'Ready for alerts';
+      heroDetail = `Connected to ${formatPeerNames(relay.peers)} — not listening yet.`;
+    } else {
+      heroTitle = 'Waiting for listener';
+      heroDetail = `${relay.roomCode ? `Room ${relay.roomCode}` : 'Paired room'} — open HuliHoot on your listening device.`;
+    }
+  } else if (status === 'listening') {
+    if (relay.peers.length > 0) {
+      if (relay.role === 'listener') {
+        heroDetail = `Relaying alerts to ${formatPeerNames(relay.peers)}.`;
+      } else if (peerIsListening) {
+        heroDetail = `Listening here and on ${formatPeerNames(listeningPeers)}.`;
+      } else {
+        heroDetail = `Listening here and relaying to ${formatPeerNames(relay.peers)}.`;
+      }
+    } else if (isRelayConnected && relay.roomCode) {
+      heroDetail = `Room ${relay.roomCode} ready — waiting for paired device.`;
+    }
+  } else if (status === 'idle') {
+    if (peerIsListening) {
+      const names = formatPeerNames(listeningPeers);
+      heroDetail = `${names} ${listeningPeers.length === 1 ? 'is' : 'are'} listening — alerts will reach this device.`;
+    } else if (relay.peers.length > 0) {
+      heroDetail = `Paired with ${formatPeerNames(relay.peers)}. Turn on listening to relay alerts.`;
+    }
+  }
 
   const stackedAlerts: AlertEvent[] =
     activeAlerts && activeAlerts.length > 0
@@ -117,6 +173,7 @@ export function ListenInstrument({ snapshot, actions, controller }: ListenInstru
         : [];
 
   const toggle = async () => {
+    if (isReceiverOnly) return;
     if (isOn) {
       actions.disarm();
       return;
@@ -135,49 +192,66 @@ export function ListenInstrument({ snapshot, actions, controller }: ListenInstru
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <h2 id="hoot-listen-title" className="m-0 text-[length:var(--text-2xl)] font-semibold leading-tight">
-              <span aria-live="polite">{copy.title}</span>
+              <span aria-live="polite">{heroTitle}</span>
             </h2>
-            <p className="hoot-muted m-0 mt-1.5">{copy.detail}</p>
+            <p className="hoot-muted m-0 mt-1.5">{heroDetail}</p>
           </div>
         </div>
 
-        <LiveMeter
-          controller={controller}
-          fallbackLevel={telemetry.levelNormalized}
-          fallbackWaveBands={telemetry.waveBands}
-          isOn={isOn}
-        />
-
-        {showLiveHearingPill && isOn ? (
-          <LiveHearingPill
+        {isReceiverOnly ? (
+          <SoundWaveBars
+            levelNormalized={peerIsListening ? 0.34 : 0}
+            isOn={peerIsListening}
+          />
+        ) : (
+          <LiveMeter
             controller={controller}
-            telemetry={telemetry}
-            isListening={isOn}
-            actions={actions}
+            fallbackLevel={telemetry.levelNormalized}
+            fallbackWaveBands={telemetry.waveBands}
+            isOn={isOn}
           />
+        )}
+
+        {isReceiverOnly ? (
+          <button
+            type="button"
+            className={`hoot-btn hoot-btn-block ${isRelayConnected ? '' : 'hoot-btn-primary'}`}
+            style={{ minHeight: 54, fontSize: 'var(--text-base)' }}
+            onClick={() => onOpenPair?.()}
+          >
+            <HootIcon
+              name={isRelayConnected ? 'wifi' : 'link'}
+              size={20}
+              jiggle
+              style={{ color: isRelayConnected ? 'var(--hoot-accent)' : 'currentColor' }}
+            />
+            {isRelayConnected ? 'Manage paired devices' : 'Pair a device'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`hoot-btn hoot-btn-block ${isOn ? '' : 'hoot-btn-primary'}`}
+            style={{ minHeight: 54, fontSize: 'var(--text-base)' }}
+            onClick={toggle}
+            disabled={busy}
+            aria-pressed={isOn}
+          >
+            <HootIcon
+              name={isOn ? 'micOff' : 'mic'}
+              size={20}
+              jiggle
+              style={{ color: isOn ? 'var(--hoot-accent)' : 'currentColor' }}
+            />
+            {busy ? 'Starting' : isOn ? 'Stop listening' : 'Start listening'}
+          </button>
+        )}
+
+        {isOn || snooze.untilMs || (isReceiverOnly && isRelayConnected) ? (
+          <SnoozeControl snooze={snooze} actions={actions} />
         ) : null}
-
-        <button
-          type="button"
-          className={`hoot-btn hoot-btn-block ${isOn ? '' : 'hoot-btn-primary'}`}
-          style={{ minHeight: 54, fontSize: 'var(--text-base)' }}
-          onClick={toggle}
-          disabled={busy}
-          aria-pressed={isOn}
-        >
-          <HootIcon
-            name={isOn ? 'micOff' : 'mic'}
-            size={20}
-            jiggle
-            style={{ color: isOn ? 'var(--hoot-accent)' : 'currentColor' }}
-          />
-          {busy ? 'Starting' : isOn ? 'Stop listening' : 'Start listening'}
-        </button>
-
-        {isOn || snooze.untilMs ? <SnoozeControl snooze={snooze} actions={actions} /> : null}
       </div>
 
-      {micError ? (
+      {!isReceiverOnly && micError ? (
         <div role="alert" className="hoot-fade-in mt-3 rounded-[var(--radius-inner)] border border-[var(--accent-alarm)] p-3">
           <p className="m-0 flex items-center gap-2 font-semibold">
             <HootIcon name="alertTriangle" size={18} style={{ color: 'var(--accent-alarm)' }} />

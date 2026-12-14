@@ -716,6 +716,94 @@ describe('LiveHootAdapter', () => {
     expect(vibrateMock).not.toHaveBeenCalled();
     expect(broadcastHandler).not.toBeNull();
 
+    // Listen & Alert (both) also honors muteLocalWhileRelaying when relay is connected
+    adapter.actions.setRelayRole('both');
+    adapter.actions.triggerSimulatedAlert('doorbell');
+    await vi.waitFor(() => expect(sentPackets).toHaveLength(2), { timeout: 2000 });
+    expect(vibrateMock).not.toHaveBeenCalled();
+
+    adapter.dispose();
+  });
+
+  it('guards mic access in Receiver Only mode, auto-disarms on role switch, and cleans ?pair= URL param', async () => {
+    const { monitor } = createSilentSoundMonitor();
+    const armSpy = vi.spyOn(monitor, 'arm');
+    const disarmSpy = vi.spyOn(monitor, 'disarm');
+    const replaceState = vi.fn();
+    const fakeWin = {
+      location: {
+        href: 'https://hulihoot.vercel.app/?pair=K7M4QP&bench=1',
+        search: '?pair=K7M4QP&bench=1',
+      },
+      history: { replaceState },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as Window;
+
+    const adapter = new LiveHootAdapter({
+      monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: fakeWin,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    expect(adapter.getSnapshot().relay.roomCode).toBe('K7M4QP');
+    expect(replaceState).toHaveBeenCalledWith(null, '', 'https://hulihoot.vercel.app/?bench=1');
+
+    // Switch to Receiver Only: blocks arm(), calibrateRoom(), startTeachSound()
+    adapter.actions.setRelayRole('receiver');
+    await adapter.actions.arm();
+    expect(armSpy).not.toHaveBeenCalled();
+    await expect(adapter.actions.calibrateRoom()).rejects.toThrow(/Receiver Only/i);
+    await expect(adapter.actions.startTeachSound('Kettle')).rejects.toThrow(/Receiver Only/i);
+
+    // Switch back to Listen & Alert, arm, then switch to Receiver Only -> auto-disarms
+    adapter.actions.setRelayRole('both');
+    await adapter.actions.arm();
+    expect(armSpy).toHaveBeenCalledTimes(1);
+    adapter.actions.setRelayRole('receiver');
+    expect(disarmSpy).toHaveBeenCalled();
+
+    adapter.dispose();
+  });
+
+  it('auto-enables cloud sync on signUpWithEmail and signInWithEmail({ autoEnableSync: true })', async () => {
+    const gateway = createMockGateway();
+    gateway.getSession = vi.fn(async () => null);
+    gateway.signInWithPassword = vi.fn(async (email: string) => ({
+      user: { id: 'demo-uid', email },
+      error: null,
+    }));
+    gateway.signUp = vi.fn(async (email: string) => ({
+      user: { id: 'new-uid', email },
+      needsConfirmation: false,
+      error: null,
+    }));
+
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway, isOnline: () => true }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    await adapter.actions.signInWithEmail('demo@hulihoot.app', 'secret123', { autoEnableSync: true });
+    expect(adapter.getSnapshot().account.status).toBe('authenticated');
+    expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(true);
+
+    await adapter.actions.signOut();
+    await adapter.actions.signUpWithEmail('fresh@hulihoot.app', 'secret123');
+    expect(adapter.getSnapshot().account.status).toBe('authenticated');
+    expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(true);
+
     adapter.dispose();
   });
 });

@@ -819,11 +819,65 @@ try {
   );
 
   // =========================================================================
-  // Check 4: Pair Device Sheet + Legal Sheet + PWA badge-96.png alpha check
+  // Check 4: Pair Device Sheet (Device Name Edit, Role-Dynamic UI, Receiver Only)
+  //          + No "Hearing:" Strip + Legal Sheet + PWA badge-96.png alpha
   // =========================================================================
+  const noHearingTextOnMain = await cdp.evalJson(`(() => {
+    const hero = document.querySelector('.hoot-listen-hero');
+    const txt = (hero?.textContent || '');
+    return !txt.includes('Hearing:') && !document.querySelector('.hoot-live-pill');
+  })()`);
+
   await openSheetBySelector(cdp, 'button[aria-label^="Pair device"]', 'Pair device');
   const pairSlop = await runAntiSlopAudit(cdp, 'pair-sheet');
   antiSlopViolations.push(...pairSlop.gradientHits, ...pairSlop.capsHits);
+
+  // Verify device name input can be cleared to empty and edited with spaces without snapping back
+  const deviceNameEditOk = await cdp.evalJson(`(async () => {
+    const input = document.querySelector('.hoot-sheet[role="dialog"] input[placeholder="Living Room Phone"]');
+    if (!input) return { ok: false, reason: 'missing input' };
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    input.focus();
+    setter?.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+    const stayedEmptyWhileEditing = input.value === '';
+    setter?.call(input, 'Living Room Phone');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+    const keptSpacesWhileTyping = input.value === 'Living Room Phone';
+    input.blur();
+    await new Promise((r) => setTimeout(r, 60));
+    const persistedAfterBlur = input.value === 'Living Room Phone';
+    return {
+      ok: stayedEmptyWhileEditing && keptSpacesWhileTyping && persistedAfterBlur,
+      stayedEmptyWhileEditing,
+      keptSpacesWhileTyping,
+      persistedAfterBlur,
+    };
+  })()`);
+
+  // Verify Receiver Only hides mute-while-relaying row and adapts main hero
+  const receiverRoleOk = await cdp.evalJson(`(async () => {
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-segmented-btn'));
+    const receiverBtn = buttons.find((b) => (b.textContent || '').trim() === 'Receiver Only');
+    const bothBtn = buttons.find((b) => (b.textContent || '').trim() === 'Listen & Alert');
+    if (!receiverBtn || !bothBtn) return { ok: false, reason: 'missing role buttons' };
+    receiverBtn.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const sheetText = document.querySelector('.hoot-sheet[role="dialog"]')?.textContent || '';
+    const muteHidden = !sheetText.includes('Mute alerts on this device');
+    const heroText = document.querySelector('.hoot-listen-hero')?.textContent || '';
+    const heroAdapted =
+      heroText.includes('Receiver mode') &&
+      heroText.includes('Pair a device') &&
+      !heroText.includes('Start listening');
+    bothBtn.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const restoredText = document.querySelector('.hoot-sheet[role="dialog"]')?.textContent || '';
+    const muteRestoredDynamic = restoredText.includes('Living Room Phone');
+    return { ok: muteHidden && heroAdapted && muteRestoredDynamic, muteHidden, heroAdapted, muteRestoredDynamic };
+  })()`);
 
   await cdp.evalJson(`(() => {
     const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] button'));
@@ -910,6 +964,9 @@ try {
     legalTabsAudit.every((t) => t.found && t.hasContent && t.overflow <= 0);
 
   const check4Ok =
+    noHearingTextOnMain &&
+    deviceNameEditOk.ok &&
+    receiverRoleOk.ok &&
     pairAudit.codeValid &&
     pairAudit.hasQrSvg &&
     pairOverflow <= 0 &&
@@ -922,7 +979,7 @@ try {
     4,
     'Pair Device Sheet + Legal Sheet + PWA badge-96.png alpha + manifest',
     check4Ok,
-    `pairCode=${pairAudit.code}, qr=${pairAudit.hasQrSvg}, pairOverflow=${pairOverflow}px, legalOk=${legalAllOk}, badgeExists=${badgeDistExists}, badgeAlpha=${badgeAlpha.alpha}, manifestStandaloneShortcuts=${manifestOk}`,
+    `noHearing=${noHearingTextOnMain}, nameEdit=${deviceNameEditOk.ok}, receiverRole=${receiverRoleOk.ok}, pairCode=${pairAudit.code}, qr=${pairAudit.hasQrSvg}, pairOverflow=${pairOverflow}px, legalOk=${legalAllOk}, badgeExists=${badgeDistExists}, badgeAlpha=${badgeAlpha.alpha}, manifestStandaloneShortcuts=${manifestOk}`,
   );
 
   // =========================================================================

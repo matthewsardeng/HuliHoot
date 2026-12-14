@@ -114,13 +114,19 @@ export function HootShell({ controller }: HootShellProps) {
           theme={theme}
           onThemeChange={changeTheme}
           relayConnected={snapshot.relay.status === 'connected' || snapshot.relay.peers.length > 0}
+          accountSignedIn={snapshot.account.status === 'authenticated'}
           onOpenPair={() => setPanel('pair')}
           onOpenStandby={() => void actions.setStandbyActive(true)}
           onOpenTuning={() => setPanel('tuning')}
           onOpenAccount={() => setPanel('account')}
         />
         <main className="flex flex-col gap-4">
-          <ListenInstrument snapshot={snapshot} actions={actions} controller={controller} />
+          <ListenInstrument
+            snapshot={snapshot}
+            actions={actions}
+            controller={controller}
+            onOpenPair={() => setPanel('pair')}
+          />
           <button
             type="button"
             className="hoot-focus-toggle"

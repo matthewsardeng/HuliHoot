@@ -469,7 +469,11 @@ export interface HootActions {
   joinRelayRoom(code: string): Promise<void>;
   leaveRelayRoom(): void;
   setMuteLocalWhileRelaying(mute: boolean): void;
-  signInWithEmail(email: string, password: string): Promise<void>;
+  signInWithEmail(
+    email: string,
+    password: string,
+    options?: { autoEnableSync?: boolean },
+  ): Promise<void>;
   signUpWithEmail(email: string, password: string): Promise<void>;
   signOut(): Promise<void>;
   setCloudSyncConsent(enabled: boolean): Promise<void>;
