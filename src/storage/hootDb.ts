@@ -371,7 +371,7 @@ export function createDefaultLocalPreferences(): StoredLocalPreferences {
     ignoredYamnetClasses: [],
     addedLibrarySounds: [],
     accentColor: 'amber',
-    showLiveHearingPill: true,
+    showLiveHearingPill: false,
     historyLimit: 200,
     relayPreferences: {
       deviceName: DEFAULT_RELAY_STATE.deviceName,

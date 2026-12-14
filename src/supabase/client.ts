@@ -27,6 +27,11 @@ export interface SupabaseEnvConfig {
   anonKey: string;
 }
 
+export interface DemoAccountConfig {
+  email: string;
+  password: string;
+}
+
 export interface AuthSessionUser {
   id: string;
   email: string | null;
@@ -195,6 +200,44 @@ export function readSupabaseEnvConfig(
 
 export function isSupabaseConfigured(env?: Record<string, string | undefined>): boolean {
   return readSupabaseEnvConfig(env) !== null;
+}
+
+export function readDemoAccountConfig(
+  env?: Record<string, string | undefined>,
+): DemoAccountConfig | null {
+  const source = env ?? (import.meta.env as Record<string, string | undefined>);
+  const email = (source.VITE_DEMO_EMAIL ?? '').trim();
+  const password = (source.VITE_DEMO_PASSWORD ?? '').trim();
+  if (!email || !email.includes('@') || !password) return null;
+  return { email, password };
+}
+
+export function formatSupabaseError(raw: string, context: 'auth' | 'sync' = 'auth'): string {
+  const msg = raw.trim();
+  const lower = msg.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return 'Incorrect email or password.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Check your email to confirm your account, then sign in.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    return 'An account with this email already exists. Try signing in instead.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  if (
+    lower.includes('pgrst205') ||
+    lower.includes('schema cache') ||
+    (lower.includes('relation') && lower.includes('does not exist'))
+  ) {
+    return 'Cloud sync tables are not set up on Supabase yet.';
+  }
+  if (!msg) {
+    return context === 'sync' ? 'Cloud sync failed. Try again.' : 'Authentication failed. Try again.';
+  }
+  return msg;
 }
 
 let cachedClientUrl: string | null = null;
@@ -380,7 +423,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
     async signInWithPassword(email: string, password: string) {
       const { data, error } = await client.auth.signInWithPassword({ email, password });
       if (error) {
-        return { user: null, error: error.message };
+        return { user: null, error: formatSupabaseError(error.message, 'auth') };
       }
       const user = data.user ? { id: data.user.id, email: data.user.email ?? null } : null;
       return { user, error: null };
@@ -389,7 +432,11 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
     async signUp(email: string, password: string) {
       const { data, error } = await client.auth.signUp({ email, password });
       if (error) {
-        return { user: null, needsConfirmation: false, error: error.message };
+        return {
+          user: null,
+          needsConfirmation: false,
+          error: formatSupabaseError(error.message, 'auth'),
+        };
       }
       const hasSession = Boolean(data.session && data.user);
       const user = hasSession && data.user ? { id: data.user.id, email: data.user.email ?? null } : null;
@@ -412,7 +459,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
         return sanitizePreferencesRow(v2Res.data);
       }
       if (!isMissingColumnError(v2Res.error)) {
-        throw new Error(v2Res.error.message);
+        throw new Error(formatSupabaseError(v2Res.error.message, 'sync'));
       }
 
       // Graceful fallback when remote DB only has 001 columns
@@ -460,7 +507,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
         .upsert(v2Payload, { onConflict: 'user_id' });
       if (!error) return;
       if (!isMissingColumnError(error)) {
-        throw new Error(error.message);
+        throw new Error(formatSupabaseError(error.message, 'sync'));
       }
 
       // Safe fallback to 001 columns
@@ -485,7 +532,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
           .filter((row): row is CloudAlertRecord => row !== null);
       }
       if (!isMissingColumnError(v2Res.error)) {
-        throw new Error(v2Res.error.message);
+        throw new Error(formatSupabaseError(v2Res.error.message, 'sync'));
       }
 
       const v1Res = await client
@@ -528,7 +575,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
         .upsert(v2Payload, { onConflict: 'user_id,id' });
       if (!error) return;
       if (!isMissingColumnError(error)) {
-        throw new Error(error.message);
+        throw new Error(formatSupabaseError(error.message, 'sync'));
       }
 
       const fallback = await client

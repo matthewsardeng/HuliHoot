@@ -439,12 +439,25 @@ export function createBroadcastChannelRelayTransport(): RelayTransport {
   };
 }
 
+const CONNECT_TIMEOUT_MS = 10_000;
+
 /**
  * Supabase Realtime Broadcast + Presence transport (ephemeral, zero database writes).
  */
-export function createSupabaseRelayTransport(client: SupabaseClient): RelayTransport {
+export function createSupabaseRelayTransport(
+  client: SupabaseClient,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
+): RelayTransport {
   let channel: ReturnType<SupabaseClient['channel']> | null = null;
   let selfId = '';
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearConnectTimer = () => {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
 
   return {
     kind: 'supabase',
@@ -493,12 +506,18 @@ export function createSupabaseRelayTransport(client: SupabaseClient): RelayTrans
       return new Promise<RelayStatus>((resolve) => {
         let settled = false;
         const finish = (status: RelayStatus, errorMessage: string | null = null) => {
+          clearConnectTimer();
           handlers.onStatusChange(status, errorMessage);
           if (!settled) {
             settled = true;
             resolve(status);
           }
         };
+
+        clearConnectTimer();
+        timeoutId = setTimeout(() => {
+          finish('error', 'Connection timed out. Check your internet and try again.');
+        }, connectTimeoutMs);
 
         ch.subscribe((status: string) => {
           if (status === 'SUBSCRIBED') {
@@ -528,6 +547,7 @@ export function createSupabaseRelayTransport(client: SupabaseClient): RelayTrans
     },
 
     async disconnect(): Promise<void> {
+      clearConnectTimer();
       if (!channel) return;
       const prev = channel;
       channel = null;
@@ -807,6 +827,19 @@ export class DeviceRelay {
     this.patch({ status: 'connecting', peers: [], errorMessage: null });
 
     const transport = this.resolveTransport(channelName);
+    if (
+      transport.kind === 'supabase' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      this.activeChannelName = null;
+      this.activeSecret = null;
+      this.patch({
+        status: 'error',
+        errorMessage: 'You are offline. Reconnect to pair across devices.',
+      });
+      return;
+    }
     this.activeTransport = transport;
 
     try {

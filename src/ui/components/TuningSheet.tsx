@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import {
   BUILT_IN_TRIGGER_IDS,
   SENSITIVITY_MAX,
@@ -54,7 +54,6 @@ export function describeSensitivity(offset: number): string {
 }
 
 export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetProps) {
-  const pillToggleId = useId();
   const customTestIds = snapshot.customFingerprints.slice(0, 2).map((fp) => `custom:${fp.id}`);
   const testTriggers = [
     ...TEST_ALERT_IDS.filter((id) => BUILT_IN_TRIGGER_IDS.includes(id as never)),
@@ -91,18 +90,18 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
         </fieldset>
       </section>
 
-      {/* Ignored room noises */}
-      <section className="hoot-sheet-section" aria-labelledby="hoot-ignored-title">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <h3 id="hoot-ignored-title" className="hoot-section-title">
-              Ignored room noises
-            </h3>
-            <p className="hoot-muted hoot-small m-0 mt-1">
-              Recurring sounds you asked HuliHoot to ignore. Emergency alarms are never ignored.
-            </p>
-          </div>
-          {snapshot.ignoredYamnetClasses.length > 0 ? (
+      {/* Ignored room noises (only shown when user has previously ignored classes) */}
+      {snapshot.ignoredYamnetClasses.length > 0 ? (
+        <section className="hoot-sheet-section" aria-labelledby="hoot-ignored-title">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 id="hoot-ignored-title" className="hoot-section-title">
+                Ignored room noises
+              </h3>
+              <p className="hoot-muted hoot-small m-0 mt-1">
+                Recurring sounds you asked HuliHoot to ignore. Emergency alarms are never ignored.
+              </p>
+            </div>
             <button
               type="button"
               className="hoot-btn hoot-btn-compact hoot-btn-quiet"
@@ -110,13 +109,7 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
             >
               Clear all
             </button>
-          ) : null}
-        </div>
-        {snapshot.ignoredYamnetClasses.length === 0 ? (
-          <p className="hoot-muted hoot-small m-0">
-            None yet. Turn on the live hearing strip to ignore recurring sounds in one tap.
-          </p>
-        ) : (
+          </div>
           <div className="flex flex-wrap gap-2">
             {snapshot.ignoredYamnetClasses.map((cls) => (
               <button
@@ -132,8 +125,8 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
               </button>
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      ) : null}
 
       {/* How alerts reach you */}
       <section className="hoot-sheet-section" aria-labelledby="hoot-delivery-title">
@@ -177,28 +170,6 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="hoot-row px-0" style={{ minHeight: 48 }}>
-          <HootIcon name="waveform" size={19} style={{ color: 'var(--hoot-accent)' }} />
-          <div className="hoot-row-text">
-            <label htmlFor={pillToggleId} className="hoot-row-title block cursor-pointer">
-              Show live hearing strip
-            </label>
-            <div className="hoot-row-detail">
-              Shows what HuliHoot currently hears with a one-tap Ignore button
-            </div>
-          </div>
-          <label className="hoot-switch-hit" htmlFor={pillToggleId}>
-            <input
-              id={pillToggleId}
-              type="checkbox"
-              role="switch"
-              className="hoot-switch"
-              checked={snapshot.showLiveHearingPill}
-              onChange={(event) => actions.setShowLiveHearingPill(event.target.checked)}
-            />
-          </label>
         </div>
 
         <div className="flex flex-col gap-1">
@@ -259,9 +230,11 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
 function RoomTuningSection({ snapshot, actions }: { snapshot: HootSnapshot; actions: HootActions }) {
   const [failed, setFailed] = useState(false);
   const { active, progress, calibratedAtMs } = snapshot.calibration;
+  const isReceiverOnly = snapshot.relay.role === 'receiver';
   const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
 
   const tune = async () => {
+    if (isReceiverOnly) return;
     setFailed(false);
     try {
       await actions.calibrateRoom();
@@ -281,49 +254,66 @@ function RoomTuningSection({ snapshot, actions }: { snapshot: HootSnapshot; acti
         </p>
       </div>
 
-      {active ? (
-        <div className="flex flex-col gap-2">
-          <div
-            className="hoot-meter"
-            role="progressbar"
-            aria-label="Room tuning progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-          >
-            <div className="hoot-meter-fill" style={{ transform: `scaleX(${percent / 100})` }} />
-          </div>
-          <p className="m-0 font-semibold" aria-live="polite">
-            Stay quiet for 3 seconds
+      {isReceiverOnly ? (
+        <div className="hoot-callout hoot-callout-notice flex flex-col gap-2">
+          <p className="hoot-small m-0">
+            Microphone is off in Receiver Only mode. Switch back to tune this device to your room.
           </p>
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-compact self-start"
+            onClick={() => actions.setRelayRole('both')}
+          >
+            Switch to Listen &amp; Alert
+          </button>
         </div>
       ) : (
-        <p className="hoot-small m-0" aria-live="polite">
-          {calibratedAtMs ? (
-            <>
-              Tuned at{' '}
-              <time dateTime={new Date(calibratedAtMs).toISOString()}>{formatTime(calibratedAtMs)}</time>
-            </>
+        <>
+          {active ? (
+            <div className="flex flex-col gap-2">
+              <div
+                className="hoot-meter"
+                role="progressbar"
+                aria-label="Room tuning progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <div className="hoot-meter-fill" style={{ transform: `scaleX(${percent / 100})` }} />
+              </div>
+              <p className="m-0 font-semibold" aria-live="polite">
+                Stay quiet for 3 seconds
+              </p>
+            </div>
           ) : (
-            <span className="hoot-muted">Not tuned yet</span>
+            <p className="hoot-small m-0" aria-live="polite">
+              {calibratedAtMs ? (
+                <>
+                  Tuned at{' '}
+                  <time dateTime={new Date(calibratedAtMs).toISOString()}>{formatTime(calibratedAtMs)}</time>
+                </>
+              ) : (
+                <span className="hoot-muted">Not tuned yet</span>
+              )}
+            </p>
           )}
-        </p>
+
+          {failed ? (
+            <p role="alert" className="hoot-error-text hoot-small m-0">
+              Could not tune the room. Check the microphone and try again.
+            </p>
+          ) : null}
+
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-primary hoot-btn-block"
+            onClick={tune}
+            disabled={active}
+          >
+            {active ? 'Tuning' : calibratedAtMs ? 'Tune again' : 'Tune to my room'}
+          </button>
+        </>
       )}
-
-      {failed ? (
-        <p role="alert" className="hoot-error-text hoot-small m-0">
-          Could not tune the room. Check the microphone and try again.
-        </p>
-      ) : null}
-
-      <button
-        type="button"
-        className="hoot-btn hoot-btn-primary hoot-btn-block"
-        onClick={tune}
-        disabled={active}
-      >
-        {active ? 'Tuning' : calibratedAtMs ? 'Tune again' : 'Tune to my room'}
-      </button>
     </section>
   );
 }

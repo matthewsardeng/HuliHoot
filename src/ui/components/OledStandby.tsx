@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import { isEmergencyTrigger, type HootActions, type HootSnapshot } from '../../contracts';
+import type { HootActions, HootSnapshot } from '../../contracts';
 import '../../styles/standby.css';
 import { STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
 import { applyStandby } from '../devPreview';
@@ -23,7 +23,9 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
   const gotItRef = useRef<HTMLButtonElement>(null);
   const [drift, setDrift] = useState(0);
   const [pending, setPending] = useState(false);
-  const { status, activeAlerts, activeAlert, wakeLockActive } = snapshot;
+  const { status, activeAlerts, activeAlert, wakeLockActive, relay } = snapshot;
+  const isReceiverOnly = relay.role === 'receiver';
+  const listeningPeers = relay.peers.filter((p) => p.listening);
   const topAlert = activeAlerts?.[0] ?? activeAlert;
   const alertId = topAlert?.id ?? null;
 
@@ -89,8 +91,15 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
     }
   };
 
-  const canStart = status === 'idle' || status === 'error';
+  const canStart = !isReceiverOnly && (status === 'idle' || status === 'error');
   const busy = pending || status === 'starting';
+  const standbyTitle = isReceiverOnly
+    ? listeningPeers.length > 0
+      ? `${listeningPeers[0].name}${listeningPeers.length > 1 ? ` and ${listeningPeers.length - 1} others` : ''} ${listeningPeers.length === 1 ? 'is' : 'are'} listening`
+      : relay.peers.length > 0
+        ? 'Ready for alerts'
+        : 'Receiver mode'
+    : STATUS_COPY[status].title;
 
   return (
     <div
@@ -115,7 +124,7 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
         ) : (
           <div className="hoot-standby-idle" style={{ transform: `translate(${DRIFT_OFFSETS[drift]})` }}>
             <p className="hoot-standby-status" aria-live="polite">
-              {STATUS_COPY[status].title}
+              {standbyTitle}
             </p>
             <p className="hoot-standby-line">
               {wakeLockActive ? 'Screen will stay on' : 'Screen may turn off. Keep the phone plugged in.'}
@@ -140,7 +149,6 @@ interface StandbyAlertProps extends OledStandbyProps {
 function StandbyAlert({ snapshot, actions, gotItRef }: StandbyAlertProps) {
   const alert = snapshot.activeAlerts?.[0] ?? snapshot.activeAlert;
   if (!alert) return null;
-  const emergency = isEmergencyTrigger(alert.triggerId);
   const iconName = getIconForTrigger(alert.triggerId, snapshot.customFingerprints);
   const label = triggerLabel(
     alert.triggerId,
@@ -149,7 +157,7 @@ function StandbyAlert({ snapshot, actions, gotItRef }: StandbyAlertProps) {
   );
   const descriptionId = `hoot-standby-alert-${alert.id}`;
   const style = {
-    '--standby-accent-base': emergency ? 'var(--accent-alarm)' : 'var(--hoot-accent)',
+    '--standby-accent-base': 'var(--hoot-accent)',
   } as CSSProperties;
 
   return (

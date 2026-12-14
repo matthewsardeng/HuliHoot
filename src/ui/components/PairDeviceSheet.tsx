@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { DeviceRole, HootActions, HootSnapshot } from '../../contracts';
+import { normalizeRoomCode } from '../../relay/deviceRelay';
 import { HootIcon } from '../icons/HootIcon';
 import { Sheet } from './Sheet';
 
@@ -75,6 +76,8 @@ export function PairDeviceSheet({
 }: PairDeviceSheetProps) {
   const { relay, account } = snapshot;
   const [joinCode, setJoinCode] = useState(initialJoinCode);
+  const [deviceNameDraft, setDeviceNameDraft] = useState(relay.deviceName);
+  const isEditingNameRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -90,11 +93,33 @@ export function PairDeviceSheet({
   }, [initialJoinCode]);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setDeviceNameDraft(relay.deviceName);
+      isEditingNameRef.current = false;
+    } else {
       setCopied(false);
       setLocalError(null);
     }
-  }, [open]);
+  }, [open, relay.deviceName]);
+
+  useEffect(() => {
+    if (!isEditingNameRef.current) {
+      setDeviceNameDraft(relay.deviceName);
+    }
+  }, [relay.deviceName]);
+
+  const commitDeviceName = () => {
+    const clean = deviceNameDraft.trim() || 'This Device';
+    setDeviceNameDraft(clean);
+    if (clean !== relay.deviceName) {
+      actions.setRelayDeviceName(clean);
+    }
+  };
+
+  const handleClose = () => {
+    commitDeviceName();
+    onClose();
+  };
 
   const pairUrl = useMemo(() => {
     if (!relay.roomCode) return '';
@@ -105,6 +130,10 @@ export function PairDeviceSheet({
   }, [relay.roomCode]);
 
   const handleCreateCode = async () => {
+    if (!snapshot.isOnline && account.configured) {
+      setLocalError('You appear to be offline. Reconnect to pair across devices.');
+      return;
+    }
     setBusy(true);
     setLocalError(null);
     try {
@@ -118,9 +147,13 @@ export function PairDeviceSheet({
 
   const handleJoinCode = async (event: FormEvent) => {
     event.preventDefault();
-    const clean = joinCode.trim().toUpperCase();
-    if (clean.length < 4) {
-      setLocalError('Enter the 6-character pairing code shown on your other device.');
+    if (!snapshot.isOnline && account.configured) {
+      setLocalError('You appear to be offline. Reconnect to pair across devices.');
+      return;
+    }
+    const clean = normalizeRoomCode(joinCode);
+    if (!clean) {
+      setLocalError('Enter a valid 6-character pairing code.');
       return;
     }
     setBusy(true);
@@ -148,11 +181,13 @@ export function PairDeviceSheet({
 
   const error = relay.errorMessage ?? localError;
   const signedIn = account.status === 'authenticated';
+  const activeName = deviceNameDraft.trim() || relay.deviceName || 'this device';
+  const showMuteToggle = relay.role !== 'receiver';
 
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title="Pair device"
       description="Relay alerts between your phone and computer with end-to-end encryption. Audio is never sent."
     >
@@ -196,33 +231,52 @@ export function PairDeviceSheet({
             type="text"
             className="hoot-input"
             maxLength={32}
-            value={relay.deviceName}
+            value={deviceNameDraft}
             placeholder="Living Room Phone"
-            onChange={(event) => actions.setRelayDeviceName(event.target.value)}
+            onFocus={() => {
+              isEditingNameRef.current = true;
+            }}
+            onChange={(event) => setDeviceNameDraft(event.target.value)}
+            onBlur={() => {
+              isEditingNameRef.current = false;
+              commitDeviceName();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+            }}
           />
         </div>
 
-        <div className="hoot-row px-0" style={{ minHeight: 48 }}>
-          <HootIcon name="bellOff" size={19} style={{ color: 'var(--hoot-accent)' }} />
-          <div className="hoot-row-text">
-            <label htmlFor={muteId} className="hoot-row-title block cursor-pointer">
-              Mute local alerts while relaying
-            </label>
-            <div className="hoot-row-detail">
-              Keep this phone quiet while sending alerts to your PC
+        {showMuteToggle ? (
+          <div className="hoot-row px-0" style={{ minHeight: 48 }}>
+            <HootIcon name="bellOff" size={19} style={{ color: 'var(--hoot-accent)' }} />
+            <div className="hoot-row-text">
+              <label htmlFor={muteId} className="hoot-row-title block cursor-pointer">
+                {relay.role === 'listener'
+                  ? 'Mute alerts on this device'
+                  : 'Mute alerts on this device while paired'}
+              </label>
+              <div className="hoot-row-detail">
+                {relay.role === 'listener'
+                  ? `Keep ${activeName} quiet while sending alerts to paired devices`
+                  : `Send alerts from ${activeName} to paired devices without ringing here`}
+              </div>
             </div>
+            <label className="hoot-switch-hit" htmlFor={muteId}>
+              <input
+                id={muteId}
+                type="checkbox"
+                role="switch"
+                className="hoot-switch"
+                checked={relay.muteLocalWhileRelaying}
+                onChange={(event) => actions.setMuteLocalWhileRelaying(event.target.checked)}
+              />
+            </label>
           </div>
-          <label className="hoot-switch-hit" htmlFor={muteId}>
-            <input
-              id={muteId}
-              type="checkbox"
-              role="switch"
-              className="hoot-switch"
-              checked={relay.muteLocalWhileRelaying}
-              onChange={(event) => actions.setMuteLocalWhileRelaying(event.target.checked)}
-            />
-          </label>
-        </div>
+        ) : null}
       </section>
 
       {/* Account Auto-Pair when signed in */}
@@ -313,7 +367,7 @@ export function PairDeviceSheet({
                     type="submit"
                     className="hoot-btn"
                     style={{ whiteSpace: 'nowrap' }}
-                    disabled={busy || joinCode.trim().length < 4}
+                    disabled={busy || joinCode.trim().length < 6}
                   >
                     Join code
                   </button>

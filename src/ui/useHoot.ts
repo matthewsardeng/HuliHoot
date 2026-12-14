@@ -9,7 +9,7 @@ export function useHootSnapshot(controller: HootController): HootSnapshot {
 
 /**
  * Subscribes only to high-frequency telemetry (85ms meter / live YAMNet ticks).
- * Used ONLY by ListenInstrument's level meter and LiveHearingPill.
+ * Used ONLY by ListenInstrument's level meter.
  */
 export function useHootTelemetry(controller: HootController): TelemetrySnapshot {
   const subscribe = useCallback((listener: () => void) => controller.subscribe(listener), [controller]);

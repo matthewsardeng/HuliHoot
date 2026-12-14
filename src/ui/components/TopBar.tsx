@@ -6,6 +6,7 @@ interface TopBarProps {
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
   relayConnected?: boolean;
+  accountSignedIn?: boolean;
   onOpenPair: () => void;
   onOpenStandby: () => void;
   onOpenTuning: () => void;
@@ -16,6 +17,7 @@ export function TopBar({
   theme,
   onThemeChange,
   relayConnected = false,
+  accountSignedIn = false,
   onOpenPair,
   onOpenStandby,
   onOpenTuning,
@@ -73,10 +75,11 @@ export function TopBar({
           type="button"
           className="hoot-icon-btn"
           onClick={onOpenAccount}
-          aria-label="Account, privacy and legal"
+          aria-label={accountSignedIn ? 'Account, privacy and legal (signed in)' : 'Account, privacy and legal'}
           title="Account, privacy and legal"
         >
           <HootIcon name="user" size={21} jiggle />
+          {accountSignedIn ? <span className="hoot-icon-dot" aria-hidden="true" /> : null}
         </button>
       </div>
     </header>

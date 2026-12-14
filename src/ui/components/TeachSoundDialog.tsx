@@ -41,7 +41,8 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
   const hintId = useId();
   const errorId = useId();
 
-  const { teach, customFingerprints } = snapshot;
+  const { teach, customFingerprints, relay } = snapshot;
+  const isReceiverOnly = relay.role === 'receiver';
   const atLimit = customFingerprints.length >= MAX_CUSTOM_SOUNDS;
   const percent = Math.round(Math.min(1, Math.max(0, teach.progress)) * 100);
   const result = attempted && !teach.active ? teach.lastResult : null;
@@ -55,7 +56,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
 
   const record = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (atLimit) return;
+    if (atLimit || isReceiverOnly) return;
     const clean = label.trim();
     if (!clean) {
       setMissingLabel(true);
@@ -90,6 +91,20 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
       description={`HuliHoot can learn up to ${MAX_CUSTOM_SOUNDS} sounds from your home, like your own doorbell or kettle.`}
     >
       <form className="hoot-sheet-section" onSubmit={record} noValidate>
+        {isReceiverOnly ? (
+          <div className="hoot-callout hoot-callout-notice flex flex-col gap-2">
+            <p className="hoot-small m-0">
+              Microphone is off in Receiver Only mode. Switch back to record a custom sound.
+            </p>
+            <button
+              type="button"
+              className="hoot-btn hoot-btn-compact self-start"
+              onClick={() => actions.setRelayRole('both')}
+            >
+              Switch to Listen &amp; Alert
+            </button>
+          </div>
+        ) : null}
         <div className="hoot-field">
           <label htmlFor={inputId}>What is this sound?</label>
           <input
@@ -101,7 +116,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
             maxLength={40}
             placeholder="My doorbell"
             value={label}
-            disabled={teach.active || atLimit}
+            disabled={teach.active || atLimit || isReceiverOnly}
             aria-invalid={missingLabel ? true : undefined}
             aria-describedby={missingLabel ? `${errorId} ${hintId}` : hintId}
             onChange={(event) => {
@@ -126,7 +141,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
                 className="hoot-chip"
                 style={{ minHeight: 38, paddingInline: 10 }}
                 aria-pressed={icon === choice.name}
-                disabled={teach.active || atLimit}
+                disabled={teach.active || atLimit || isReceiverOnly}
                 onClick={() => setIcon(choice.name)}
                 title={choice.label}
               >
@@ -177,7 +192,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
         <button
           type="submit"
           className="hoot-btn hoot-btn-primary hoot-btn-block"
-          disabled={teach.active || atLimit}
+          disabled={teach.active || atLimit || isReceiverOnly}
         >
           <HootIcon name="mic" size={18} />
           {teach.active ? 'Listening' : !result ? 'Record' : result.quality === 'good' ? 'Record another' : 'Try again'}

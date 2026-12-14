@@ -288,7 +288,7 @@ export class LiveHootAdapter implements HootController {
     quietHours: { ...DEFAULT_SNOOZE_STATE.quietHours },
   };
   private accentColor: AccentColorId = 'amber';
-  private showLiveHearingPill = true;
+  private showLiveHearingPill = false;
   private historyLimit: HistoryLimit = 200;
   private standbyActive = false;
   private wakeLockActive = false;
@@ -505,7 +505,7 @@ export class LiveHootAdapter implements HootController {
 
   readonly actions: HootActions = {
     arm: async () => {
-      if (this.disposed) return;
+      if (this.disposed || this.relayState.role === 'receiver') return;
       await this.monitor.arm();
       if (!this.disposed && this.monitor.getState().status !== 'error') {
         if (this.dispatcher.getNotificationPermission() === 'default') {
@@ -532,6 +532,9 @@ export class LiveHootAdapter implements HootController {
 
     calibrateRoom: async () => {
       if (this.disposed) return;
+      if (this.relayState.role === 'receiver') {
+        throw new Error('Microphone is off in Receiver Only mode.');
+      }
       const baseline = await this.monitor.calibrateRoom();
       if (this.disposed) return;
       if (!baseline) {
@@ -549,6 +552,9 @@ export class LiveHootAdapter implements HootController {
 
     startTeachSound: async (label: string, icon?: string) => {
       if (this.disposed) return;
+      if (this.relayState.role === 'receiver') {
+        throw new Error('Microphone is off in Receiver Only mode.');
+      }
       const fp = await this.monitor.startTeachSound(label, 2000, icon);
       if (this.disposed) return;
       if (!fp) {
@@ -1121,6 +1127,13 @@ export class LiveHootAdapter implements HootController {
       if (this.disposed) return;
       this.dirtyFields.add('relayPreferences');
       this.relay.setRole(role);
+      if (role === 'receiver') {
+        const monitorStatus = this.monitor.getState().status;
+        if (monitorStatus !== 'idle' && monitorStatus !== 'error') {
+          void this.dispatcher.clearListeningNotification();
+          void this.monitor.disarm();
+        }
+      }
       void this.db.savePreferences({ relayPreferences: { role } });
     },
 
@@ -1158,16 +1171,35 @@ export class LiveHootAdapter implements HootController {
       void this.db.savePreferences({ relayPreferences: { muteLocalWhileRelaying: mute } });
     },
 
-    signInWithEmail: async (email: string, password: string) => {
+    signInWithEmail: async (
+      email: string,
+      password: string,
+      options?: { autoEnableSync?: boolean },
+    ) => {
       if (this.disposed) return;
       await this.accountSync.signInWithEmail(email, password);
       this.syncAccountSnapshot();
+      if (
+        !this.disposed &&
+        options?.autoEnableSync &&
+        this.accountSync.getState().status === 'authenticated' &&
+        !this.accountSync.getState().cloudSyncConsent
+      ) {
+        await this.actions.setCloudSyncConsent(true);
+      }
     },
 
     signUpWithEmail: async (email: string, password: string) => {
       if (this.disposed) return;
       await this.accountSync.signUpWithEmail(email, password);
       this.syncAccountSnapshot();
+      if (
+        !this.disposed &&
+        this.accountSync.getState().status === 'authenticated' &&
+        !this.accountSync.getState().cloudSyncConsent
+      ) {
+        await this.actions.setCloudSyncConsent(true);
+      }
     },
 
     signOut: async () => {
@@ -1361,8 +1393,11 @@ export class LiveHootAdapter implements HootController {
       const pairParam = params.get('pair');
       if (pairParam) {
         const normalized = normalizeRoomCode(pairParam);
-        if (normalized) {
-          await this.relay.joinRoom(normalized);
+        await this.relay.joinRoom(normalized ?? pairParam);
+        if (this.win?.location?.href && this.win.history?.replaceState) {
+          const cleaned = new URL(this.win.location.href);
+          cleaned.searchParams.delete('pair');
+          this.win.history.replaceState(null, '', cleaned.toString());
         }
       }
       const action = params.get('action');
@@ -1541,7 +1576,7 @@ export class LiveHootAdapter implements HootController {
       this.relayState.status === 'connected' || this.relayState.status === 'local_only';
     const muteLocal =
       !alert.remote &&
-      this.relayState.role === 'listener' &&
+      (this.relayState.role === 'listener' || this.relayState.role === 'both') &&
       this.relayState.muteLocalWhileRelaying &&
       isRelayActive;
 
