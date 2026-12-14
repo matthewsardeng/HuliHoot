@@ -1,58 +1,37 @@
 .hoot-sheet {
   position: fixed;
   inset: 0;
-  width: 100%;
-  height: 100dvh;
-  max-width: 100%;
-  max-height: 100dvh;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  z-index: 1000;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: 1.5;
-  overscroll-behavior: contain;
   overflow: hidden;
 }
 
-.hoot-sheet::backdrop {
-  background: transparent;
-}
-
-.hoot-sheet[open] {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-
-.hoot-sheet[open][data-closing='true'] {
+.hoot-sheet[data-phase='closing'] {
   pointer-events: none;
 }
 
-/* Dedicated GPU-composited scrim inside <dialog> — animates ONLY opacity */
 .hoot-sheet-backdrop {
   position: fixed;
   inset: 0;
   background-color: #000000;
   opacity: 0.44;
-  will-change: opacity;
-  animation: hoot-backdrop-in var(--duration-drawer) var(--ease-drawer) both;
+  touch-action: none;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root[data-theme='dark'] .hoot-sheet-backdrop {
   opacity: 0.68;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .hoot-sheet-backdrop {
-    opacity: 0.68;
-  }
-}
-
-.hoot-sheet[open][data-closing='true'] .hoot-sheet-backdrop {
-  animation: hoot-backdrop-out var(--duration-drawer) var(--ease-drawer) forwards;
+.hoot-sheet[data-phase='entering'] .hoot-sheet-backdrop,
+.hoot-sheet[data-phase='closing'] .hoot-sheet-backdrop {
+  opacity: 0;
 }
 
 .hoot-sheet-panel {
@@ -67,18 +46,30 @@
   border-block-end: 0;
   border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   overflow: hidden;
-  will-change: transform;
+  outline: none;
   backface-visibility: hidden;
   contain: layout paint;
+  opacity: 1;
   transform: translate3d(0, 0, 0);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.hoot-sheet[open] .hoot-sheet-panel {
-  animation: hoot-sheet-up var(--duration-drawer) var(--ease-drawer) both;
+.hoot-sheet[data-phase='entering'] .hoot-sheet-panel,
+.hoot-sheet[data-phase='closing'] .hoot-sheet-panel {
+  opacity: 0;
+  transform: translate3d(0, 28px, 0);
 }
 
-.hoot-sheet[open][data-closing='true'] .hoot-sheet-panel {
-  animation: hoot-sheet-down var(--duration-drawer) var(--ease-drawer) forwards;
+.hoot-sheet[data-phase='entering'] .hoot-sheet-panel,
+.hoot-sheet[data-phase='closing'] .hoot-sheet-panel {
+  will-change: transform, opacity;
+}
+
+.hoot-sheet[data-phase='entering'] .hoot-sheet-backdrop,
+.hoot-sheet[data-phase='closing'] .hoot-sheet-backdrop {
+  will-change: opacity;
 }
 
 .hoot-sheet-header {
@@ -320,7 +311,7 @@
 }
 
 @media (min-width: 681px) {
-  .hoot-sheet[open] {
+  .hoot-sheet {
     align-items: center;
     padding: var(--space-6);
   }
@@ -331,90 +322,23 @@
     border-radius: var(--radius-sheet);
   }
 
-  .hoot-sheet[open] .hoot-sheet-panel {
-    animation-name: hoot-dialog-in;
-  }
-
-  .hoot-sheet[open][data-closing='true'] .hoot-sheet-panel {
-    animation-name: hoot-dialog-out;
-  }
-
   .hoot-sheet-body {
     padding-block-end: var(--space-6);
   }
 }
 
-@keyframes hoot-backdrop-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes hoot-backdrop-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes hoot-sheet-up {
-  from {
-    transform: translate3d(0, 100%, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes hoot-sheet-down {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 100%, 0);
-  }
-}
-
-@keyframes hoot-dialog-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 16px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes hoot-dialog-out {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(0, 16px, 0);
-  }
-}
-
-@keyframes hoot-crossfade-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes hoot-crossfade-out {
-  to {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .hoot-sheet[open] .hoot-sheet-panel {
-    animation-name: hoot-crossfade-in;
+  .hoot-sheet-panel {
+    transition: opacity 120ms linear;
   }
 
-  .hoot-sheet[open][data-closing='true'] .hoot-sheet-panel {
-    animation-name: hoot-crossfade-out;
+  .hoot-sheet[data-phase='entering'] .hoot-sheet-panel,
+  .hoot-sheet[data-phase='closing'] .hoot-sheet-panel {
+    transform: none;
+  }
+
+  .hoot-sheet-backdrop {
+    transition-duration: 120ms;
   }
 
   .hoot-choice,

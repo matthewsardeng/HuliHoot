@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AlertDispatcher } from '../../alerts/alertDispatcher';
-import { DSP_BAND_COUNT, DSP_FFT_SIZE } from '../../audio/dspEngine';
+import { createDefaultBaseline, DSP_BAND_COUNT, DSP_FFT_SIZE } from '../../audio/dspEngine';
 import type { MicStreamCallbacks } from '../../audio/micStream';
 import { generateDoorKnock } from '../../audio/syntheticFixtures';
 import type { CustomFingerprint, YamnetFrame } from '../../audio/types';
@@ -63,8 +63,8 @@ function createFakeYamnet(): YamnetLike {
         return {
           timestampMs,
           latencyMs: 4.2,
-          topCategories: [{ categoryName: 'Knock', score: 0.84 }],
-          scoresByLabel: { Knock: 0.84 },
+          topCategories: [{ categoryName: 'Doorbell', score: 0.84 }],
+          scoresByLabel: { Doorbell: 0.84 },
         };
       }
       return {
@@ -97,7 +97,7 @@ function createSilentSoundMonitor(): { monitor: SoundMonitor; getMic: () => Fake
   return { monitor, getMic: () => micRef };
 }
 
-function feedKnock(mic: FakeMic, startMs: number): number {
+function feedLoudSound(mic: FakeMic, startMs: number): number {
   const pcm = generateDoorKnock(1.5, 0.85, 48000);
   let ts = startMs;
   for (let off = 0; off + DSP_FFT_SIZE <= pcm.length; off += DSP_FFT_SIZE) {
@@ -182,6 +182,7 @@ describe('LiveHootAdapter', () => {
   it('flows real alerts to HootDb and AlertDispatcher, handles false-alarm clamp Undo, and blocks cloud writes without consent', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = new HootDb({ indexedDB: null });
+    await db.savePreferences({ baseline: { ...createDefaultBaseline(-65), calibratedAtMs: 1_700_000_000_000 } });
     const gateway = createMockGateway();
     const accountSync = new AccountSync({ gateway });
     const { monitor, getMic } = createSilentSoundMonitor();
@@ -213,25 +214,25 @@ describe('LiveHootAdapter', () => {
     expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(false);
 
     await adapter.actions.arm();
-    feedKnock(getMic()!, 10_000);
+    feedLoudSound(getMic()!, 10_000);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const snapAfterAlert = adapter.getSnapshot();
-    expect(snapAfterAlert.activeAlert?.triggerId).toBe('knock');
+    expect(snapAfterAlert.activeAlert?.triggerId).toBe('doorbell');
     expect(snapAfterAlert.recentAlerts).toHaveLength(1);
     expect(vibrateMock).toHaveBeenCalledTimes(1);
     expect((await db.loadAlerts())).toHaveLength(1);
     expect(gateway.upsertAlertLog).not.toHaveBeenCalled();
 
     // Test exact reversal at the +0.20 clamp boundary
-    adapter.actions.setSensitivityOffset('knock', 0.18);
+    adapter.actions.setSensitivityOffset('doorbell', 0.18);
     const alertId = snapAfterAlert.activeAlert!.id;
     adapter.actions.markFalseAlarm(alertId);
-    expect(adapter.getSnapshot().sensitivityOffsets.knock).toBe(0.2);
+    expect(adapter.getSnapshot().sensitivityOffsets.doorbell).toBe(0.2);
     expect(adapter.getSnapshot().activeAlert?.markedFalseAlarm).toBe(true);
 
     adapter.actions.undoFalseAlarm(alertId);
-    expect(adapter.getSnapshot().sensitivityOffsets.knock).toBe(0.18);
+    expect(adapter.getSnapshot().sensitivityOffsets.doorbell).toBe(0.18);
     expect(adapter.getSnapshot().activeAlert?.markedFalseAlarm).toBe(false);
     expect(gateway.upsertPreferences).not.toHaveBeenCalled();
     expect(gateway.updateAlertFalseAlarm).not.toHaveBeenCalled();
@@ -654,11 +655,11 @@ describe('LiveHootAdapter', () => {
     expect(adapter.getSnapshot().activeAlerts).toHaveLength(0);
     expect(adapter.getSnapshot().activeAlert).toBeNull();
 
-    // Snooze suppresses non-emergency triggers while allowing emergency smoke_fire breakthrough
+    // Snooze suppresses non-emergency triggers while allowing emergency breakthrough
     adapter.actions.snoozeFor(15, true);
     const snoozeState = adapter.getSnapshot().snooze;
     expect(shouldSuppressAlertForSnooze(snoozeState, 'knock')).toBe(true);
-    expect(shouldSuppressAlertForSnooze(snoozeState, 'smoke_fire')).toBe(false);
+    expect(shouldSuppressAlertForSnooze(snoozeState, 'emergency_siren')).toBe(false);
 
     adapter.actions.cancelSnooze();
     expect(shouldSuppressAlertForSnooze(adapter.getSnapshot().snooze, 'knock')).toBe(false);

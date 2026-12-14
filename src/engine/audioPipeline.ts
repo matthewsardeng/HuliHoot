@@ -131,6 +131,18 @@ function upsertFingerprintList(
  * Shared audio processing core executed inside `audioWorker.ts` in production
  * and directly on the main thread only as a fallback when Workers are unavailable.
  */
+export const AUTO_WARMUP_MS = 2000;
+const WARMUP_OUTLIER_DB = 6;
+
+/** Drops frames well above the median so a sound during warmup doesn't inflate the floor. */
+function quietestFrames(frames: DspFrameMetrics[]): DspFrameMetrics[] {
+  if (frames.length < 4) return frames;
+  const sorted = frames.map((f) => f.rmsDb).sort((a, b) => a - b);
+  const cutoff = sorted[Math.floor(sorted.length * 0.3)] + WARMUP_OUTLIER_DB;
+  const quiet = frames.filter((f) => f.rmsDb <= cutoff);
+  return quiet.length > 0 ? quiet : frames;
+}
+
 export class AudioEngineCore {
   private readonly sink: AudioCoreSink;
   private readonly yamnet: YamnetLike;
@@ -144,6 +156,9 @@ export class AudioEngineCore {
   private lastTelemetryEmitMs = -Infinity;
   private calibration: CaptureBufferState | null = null;
   private teach: TeachBufferState | null = null;
+  private warmup: { startAtMs: number; frames: DspFrameMetrics[] } | null = null;
+  private warmupChecked = false;
+  private baselineIsAutoMeasured = false;
 
   constructor(
     sink: AudioCoreSink,
@@ -177,6 +192,7 @@ export class AudioEngineCore {
     }
     if (params?.baseline) {
       this.baseline = params.baseline;
+      this.baselineIsAutoMeasured = false;
     }
     if (params?.customFingerprints !== undefined) {
       this.customFingerprints = params.customFingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS);
@@ -234,6 +250,9 @@ export class AudioEngineCore {
         const nextBaseline = computeRoomBaseline(cal.frames, timestampMs, cal.durationMs);
         this.baseline = nextBaseline;
         this.calibration = null;
+        this.warmup = null;
+        this.warmupChecked = true;
+        this.baselineIsAutoMeasured = false;
         this.resetProcessingBuffers();
         this.sink.onCalibrationComplete(nextBaseline);
       }
@@ -272,6 +291,8 @@ export class AudioEngineCore {
       return;
     }
 
+    const warmingUp = this.advanceWarmup(dsp, timestampMs);
+
     this.baseline = updateAdaptiveBaseline(this.baseline, dsp);
     const customSims: Record<string, number> = {};
     let bestCustomSim = 0;
@@ -299,6 +320,7 @@ export class AudioEngineCore {
         dspDoublePulseDetected: this.dspDoublePulsePending,
         customSimilarityOverride: windowSummary.bestCustomSimilarity,
         customSimilaritiesOverride: windowSummary.bestCustomSimilarities,
+        emergencyOnly: warmingUp,
       });
       this.dspDoublePulsePending = false;
       this.lastYamnet = yamnetFrame;
@@ -314,6 +336,28 @@ export class AudioEngineCore {
     }
 
     this.emitThrottledTelemetry(dsp, timestampMs);
+  }
+
+  /**
+   * Without a saved room calibration the floor starts at a guessed default, which
+   * lets ordinary room noise look loud. Spend the first seconds measuring the room
+   * and hold back non-emergency alerts until the measured floor is in place.
+   */
+  private advanceWarmup(dsp: DspFrameMetrics, timestampMs: number): boolean {
+    if (!this.warmupChecked) {
+      this.warmupChecked = true;
+      if (this.baseline.calibratedAtMs === 0 || this.baselineIsAutoMeasured) {
+        this.warmup = { startAtMs: timestampMs, frames: [] };
+      }
+    }
+    const warmup = this.warmup;
+    if (!warmup) return false;
+    warmup.frames.push(dsp);
+    if (timestampMs - warmup.startAtMs < AUTO_WARMUP_MS) return true;
+    this.baseline = computeRoomBaseline(quietestFrames(warmup.frames), timestampMs, AUTO_WARMUP_MS);
+    this.baselineIsAutoMeasured = true;
+    this.warmup = null;
+    return false;
   }
 
   private emitThrottledTelemetry(dsp: DspFrameMetrics, timestampMs: number): void {
@@ -337,6 +381,8 @@ export class AudioEngineCore {
   resetSession(): void {
     this.calibration = null;
     this.teach = null;
+    this.warmup = null;
+    this.warmupChecked = false;
     this.lastYamnet = null;
     this.lastDecision = null;
     this.lastTelemetryEmitMs = -Infinity;
@@ -405,6 +451,7 @@ export class AudioEngineCore {
 
   setBaseline(baseline: RoomBaseline): void {
     this.baseline = baseline;
+    this.baselineIsAutoMeasured = false;
   }
 
   setPreset(presetId: EnvironmentPresetId): void {

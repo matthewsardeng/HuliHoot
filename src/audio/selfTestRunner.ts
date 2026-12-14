@@ -7,6 +7,7 @@ import {
   matchCustomFingerprint,
 } from './dspEngine';
 import { HybridFusionEngine } from './fusionEngine';
+import { EXTRA_LIBRARY_MAP } from './soundCatalog';
 import {
   generateCustomMugClink,
   generateFanNoise,
@@ -99,14 +100,18 @@ export function evaluateAudioClipWithModel(params: {
     enableAttention = true,
   } = params;
 
+  // Negative clips run against the default sound set users get out of the box.
+  // A positive clip also turns on the one sound it is checking, the way a user would.
+  const optInTarget =
+    expectedTriggerId && !expectedTriggerId.startsWith('custom') ? expectedTriggerId : null;
   const fusion = new HybridFusionEngine({
     presetId: 'quiet',
     enabledTriggers: {
-      whistle: enableAttention,
       clap_snap: enableAttention,
-      shout: enableAttention,
       custom: true,
+      ...(optInTarget ? { [optInTarget]: true } : {}),
     },
+    addedLibrarySounds: optInTarget && optInTarget in EXTRA_LIBRARY_MAP ? [optInTarget] : [],
   });
 
   const dspFrames = analyzeClipDspFrames(pcm, sampleRate, baseline, 10_000);

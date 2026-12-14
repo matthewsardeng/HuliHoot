@@ -8,9 +8,10 @@ import {
   VIBRATE_PATTERNS,
   WakeLockManager,
   type AlertEnvironment,
+  type ExtendedNotificationOptions,
   type WakeLockSentinelLike,
 } from '../alertDispatcher';
-import type { ChimeStyle, VibratePattern } from '../../contracts/hootContract';
+import { DEFAULT_ALERT_DELIVERY, type ChimeStyle, type VibratePattern } from '../../contracts/hootContract';
 
 function makeAlert(triggerId: TriggerId = 'knock', overrides: Partial<AlertEvent> = {}): AlertEvent {
   return {
@@ -234,7 +235,7 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     }
     expect(onSelfMute).toHaveBeenCalledTimes(styles.length);
 
-    const resStack = await dispatcher.dispatch(makeAlert('smoke_fire'), {
+    const resStack = await dispatcher.dispatch(makeAlert('emergency_siren'), {
       osNotification: true,
       osNotificationSound: true,
       osNotificationStack: true,
@@ -248,7 +249,7 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     expect(stackOpts.badge).toBe('/icons/badge-96.png');
     expect(stackOpts.icon).toBe('/icons/icon-192.png');
     expect(stackOpts.silent).toBe(false);
-    expect(stackOpts.tag).toBe('hoot-evt-smoke_fire-1');
+    expect(stackOpts.tag).toBe('hoot-evt-emergency_siren-1');
 
     await dispatcher.dispatch(makeAlert('knock'), {
       osNotification: true,
@@ -259,6 +260,90 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     expect(latestOpts.tag).toBe('hoot-latest');
     expect(latestOpts.renotify).toBe(true);
     expect(latestOpts.silent).toBe(true);
+
+    dispatcher.dispose();
+  });
+
+  it('defaults to audible OS notifications with the strengthened vibration patterns', () => {
+    expect(DEFAULT_ALERT_DELIVERY.osNotificationSound).toBe(true);
+    expect(VIBRATE_PATTERNS).toEqual({
+      short: [160],
+      double: [220, 90, 240],
+      urgent: [300, 100, 300, 100, 360],
+      long: [550],
+    });
+  });
+
+  it('attaches notification vibrate only when vibration and OS sound are both on', async () => {
+    class FakeNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+    }
+    const swNotify = vi.fn(async () => {});
+    const dispatcher = new AlertDispatcher({
+      env: {
+        document: null,
+        vibrate: null,
+        NotificationCtor: FakeNotif as unknown as typeof Notification,
+        showServiceWorkerNotification: swNotify,
+        createAudioContext: null,
+      },
+    });
+
+    const cases = [
+      { vibrateEnabled: true, osNotificationSound: true, expectVibrate: true },
+      { vibrateEnabled: true, osNotificationSound: false, expectVibrate: false },
+      { vibrateEnabled: false, osNotificationSound: true, expectVibrate: false },
+      { vibrateEnabled: false, osNotificationSound: false, expectVibrate: false },
+    ];
+    for (const [i, c] of cases.entries()) {
+      await dispatcher.dispatch(makeAlert('knock'), {
+        osNotification: true,
+        vibrateEnabled: c.vibrateEnabled,
+        osNotificationSound: c.osNotificationSound,
+        vibratePattern: 'urgent',
+        tabFlash: false,
+      });
+      const [, opts] = swNotify.mock.calls[i] as unknown as [string, ExtendedNotificationOptions];
+      if (c.expectVibrate) {
+        expect(opts.vibrate).toEqual([...VIBRATE_PATTERNS.urgent]);
+        expect(opts.silent).toBe(false);
+      } else {
+        expect(opts).not.toHaveProperty('vibrate');
+      }
+    }
+
+    dispatcher.dispose();
+  });
+
+  it('requires interaction for emergency triggers and stamps the event time', async () => {
+    class FakeNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+    }
+    const swNotify = vi.fn(async () => {});
+    const dispatcher = new AlertDispatcher({
+      env: {
+        document: null,
+        vibrate: null,
+        NotificationCtor: FakeNotif as unknown as typeof Notification,
+        showServiceWorkerNotification: swNotify,
+        createAudioContext: null,
+      },
+    });
+
+    await dispatcher.dispatch(makeAlert('emergency_siren'), { osNotification: true, tabFlash: false });
+    await dispatcher.dispatch(makeAlert('knock'), { osNotification: true, tabFlash: false });
+
+    const [, emergencyOpts] = swNotify.mock.calls[0] as unknown as [string, ExtendedNotificationOptions];
+    const [, routineOpts] = swNotify.mock.calls[1] as unknown as [string, ExtendedNotificationOptions];
+    expect(emergencyOpts.requireInteraction).toBe(true);
+    expect(emergencyOpts.timestamp).toBe(1_700_000_000_000);
+    expect(routineOpts.requireInteraction).toBe(false);
 
     dispatcher.dispose();
   });

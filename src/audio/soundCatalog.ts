@@ -10,36 +10,24 @@ export type SoundCategoryId =
   | 'custom';
 
 export type BuiltInTriggerId =
-  // emergency (6)
-  | 'smoke_fire'
-  | 'ambulance'
-  | 'police'
-  | 'fire_truck'
-  | 'siren'
-  | 'car_alarm'
-  // alarms (4)
-  | 'alarm_beep'
-  | 'microwave'
-  | 'alarm_clock'
-  | 'buzzer'
-  // doors (4)
-  | 'knock'
+  | 'emergency_siren'
   | 'doorbell'
-  | 'phone_ring'
-  | 'door_slam'
-  // people (4)
+  | 'alarm_beep'
   | 'clap_snap'
+  | 'phone_ring'
+  | 'buzzer'
+  | 'knock';
+
+export type ExtraLibraryTriggerId =
   | 'shout'
   | 'whistle'
   | 'baby_cry'
-  // home_pets (5)
+  | 'car_alarm'
+  | 'glass_break'
   | 'dog_bark'
   | 'cat_meow'
-  | 'glass_break'
   | 'running_water'
-  | 'car_horn';
-
-export type ExtraLibraryTriggerId =
+  | 'car_horn'
   | 'steam_whistle'
   | 'toilet_flush'
   | 'cough'
@@ -127,19 +115,10 @@ export const SOUND_CATEGORIES: readonly SoundCategoryMeta[] = [
     id: 'people',
     label: 'People & Attention',
     shortLabel: 'People',
-    description: 'Opt-in claps, finger snaps, whistles, shouts, and baby crying.',
+    description: 'Claps and finger snaps to get your attention.',
     priority: 65,
     accentHex: '#0F766E',
     icon: 'hand',
-  },
-  {
-    id: 'home_pets',
-    label: 'Home, Pets & Street',
-    shortLabel: 'Home & Pets',
-    description: 'Opt-in dog barks, cat meows, glass shatter, running water, and horns.',
-    priority: 60,
-    accentHex: '#4338CA',
-    icon: 'home',
   },
   {
     id: 'library',
@@ -171,241 +150,131 @@ export const SOUND_CATEGORY_MAP: Record<SoundCategoryId, SoundCategoryMeta> =
   );
 
 export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
-  // Emergency (priority 100)
-  smoke_fire: {
-    id: 'smoke_fire',
+  emergency_siren: {
+    id: 'emergency_siren',
     categoryId: 'emergency',
-    label: 'Smoke & fire alarm',
-    shortLabel: 'Smoke / Fire',
-    description: 'High-priority smoke detector and fire alarm tones.',
-    yamnetLabels: ['Smoke detector, smoke alarm', 'Fire alarm'],
+    label: 'Emergency & Sirens',
+    shortLabel: 'Emergency',
+    description: 'Smoke and fire alarms, and emergency sirens.',
+    yamnetLabels: [
+      'Smoke detector, smoke alarm',
+      'Fire alarm',
+      'Ambulance (siren)',
+      'Police car (siren)',
+      'Fire engine, fire truck (siren)',
+      'Siren',
+      'Civil defense siren',
+    ],
     defaultEnabled: true,
-    baseThreshold: 0.36,
+    baseThreshold: 0.46,
     confirmFrames: 2,
-    strongSingle: 0.62,
-    minTonalityDb: 8,
+    strongSingle: 0.74,
+    minTonalityDb: 7,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 100,
     accentHex: '#B91C1C',
     isEmergency: true,
   },
-  ambulance: {
-    id: 'ambulance',
-    categoryId: 'emergency',
-    label: 'Ambulance siren',
-    shortLabel: 'Ambulance',
-    description: 'Ambulance emergency vehicle siren.',
-    yamnetLabels: ['Ambulance (siren)'],
+  doorbell: {
+    id: 'doorbell',
+    categoryId: 'doors',
+    label: 'Doorbell & Chime',
+    shortLabel: 'Doorbell',
+    description: 'Doorbells and ding-dong chimes.',
+    yamnetLabels: ['Doorbell', 'Ding-dong'],
     defaultEnabled: true,
-    baseThreshold: 0.34,
+    baseThreshold: 0.5,
     confirmFrames: 2,
-    strongSingle: 0.58,
+    strongSingle: 0.74,
+    minTonalityDb: 7,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 100,
-    accentHex: '#B91C1C',
-    isEmergency: true,
+    priority: 88,
+    accentHex: '#4338CA',
   },
-  police: {
-    id: 'police',
-    categoryId: 'emergency',
-    label: 'Police siren',
-    shortLabel: 'Police',
-    description: 'Police car emergency siren.',
-    yamnetLabels: ['Police car (siren)'],
-    defaultEnabled: true,
-    baseThreshold: 0.34,
-    confirmFrames: 2,
-    strongSingle: 0.58,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 100,
-    accentHex: '#B91C1C',
-    isEmergency: true,
-  },
-  fire_truck: {
-    id: 'fire_truck',
-    categoryId: 'emergency',
-    label: 'Fire truck siren',
-    shortLabel: 'Fire Truck',
-    description: 'Fire engine and fire truck siren.',
-    yamnetLabels: ['Fire engine, fire truck (siren)'],
-    defaultEnabled: true,
-    baseThreshold: 0.34,
-    confirmFrames: 2,
-    strongSingle: 0.58,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 100,
-    accentHex: '#B91C1C',
-    isEmergency: true,
-  },
-  siren: {
-    id: 'siren',
-    categoryId: 'emergency',
-    label: 'Civil / general siren',
-    shortLabel: 'Siren',
-    description: 'Civil defense and general emergency vehicle sirens.',
-    yamnetLabels: ['Siren', 'Civil defense siren', 'Emergency vehicle'],
-    defaultEnabled: true,
-    baseThreshold: 0.38,
-    confirmFrames: 2,
-    strongSingle: 0.62,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 99,
-    accentHex: '#B91C1C',
-    isEmergency: true,
-  },
-  car_alarm: {
-    id: 'car_alarm',
-    categoryId: 'emergency',
-    label: 'Car alarm',
-    shortLabel: 'Car Alarm',
-    description: 'Repeating vehicle security alarm.',
-    yamnetLabels: ['Car alarm'],
-    defaultEnabled: false,
-    baseThreshold: 0.42,
-    confirmFrames: 2,
-    strongSingle: 0.65,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 98,
-    accentHex: '#DC2626',
-    isEmergency: true,
-  },
-
-  // Alarms & Appliances (priority 90-91)
   alarm_beep: {
     id: 'alarm_beep',
     categoryId: 'alarms',
-    label: 'Appliance beep / timer',
+    label: 'Appliance & Timer Beep',
     shortLabel: 'Timer Beep',
-    description: 'Digital appliance beeps, kitchen timers, and dings.',
-    yamnetLabels: ['Beep, bleep', 'Ding'],
+    description: 'Appliance beeps, microwave tones, timers, and alarm clocks.',
+    yamnetLabels: ['Beep, bleep', 'Microwave oven', 'Alarm clock'],
     defaultEnabled: true,
-    baseThreshold: 0.38,
+    baseThreshold: 0.48,
     confirmFrames: 2,
-    strongSingle: 0.62,
+    strongSingle: 0.74,
     minTonalityDb: 8,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 91,
-    accentHex: '#C2410C',
-  },
-  microwave: {
-    id: 'microwave',
-    categoryId: 'alarms',
-    label: 'Microwave',
-    shortLabel: 'Microwave',
-    description: 'Microwave oven completion tone.',
-    yamnetLabels: ['Microwave oven'],
-    defaultEnabled: true,
-    baseThreshold: 0.40,
-    confirmFrames: 2,
-    strongSingle: 0.62,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 90,
     accentHex: '#C2410C',
   },
-  alarm_clock: {
-    id: 'alarm_clock',
-    categoryId: 'alarms',
-    label: 'Alarm clock',
-    shortLabel: 'Alarm Clock',
-    description: 'Bedside or digital alarm clock ringing.',
-    yamnetLabels: ['Alarm clock'],
+  clap_snap: {
+    id: 'clap_snap',
+    categoryId: 'people',
+    label: 'Clap & Finger Snap',
+    shortLabel: 'Clap / Snap',
+    description: 'Hand claps and finger snaps to get your attention.',
+    yamnetLabels: ['Clapping', 'Finger snapping'],
     defaultEnabled: true,
-    baseThreshold: 0.40,
-    confirmFrames: 2,
-    strongSingle: 0.62,
+    baseThreshold: 0.56,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 90,
-    accentHex: '#C2410C',
+    priority: 72,
+    accentHex: '#0F766E',
+  },
+  phone_ring: {
+    id: 'phone_ring',
+    categoryId: 'doors',
+    label: 'Phone Ring',
+    shortLabel: 'Phone Ring',
+    description: 'Telephone bells and mobile ringtones.',
+    yamnetLabels: ['Telephone bell ringing', 'Ringtone'],
+    defaultEnabled: false,
+    baseThreshold: 0.52,
+    confirmFrames: 2,
+    strongSingle: 0.76,
+    minTonalityDb: 7,
+    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
+    priority: 84,
+    accentHex: '#4338CA',
   },
   buzzer: {
     id: 'buzzer',
     categoryId: 'alarms',
     label: 'Buzzer',
     shortLabel: 'Buzzer',
-    description: 'Intercom, dryer, or game buzzer.',
+    description: 'Intercom, dryer, or door buzzers.',
     yamnetLabels: ['Buzzer'],
-    defaultEnabled: true,
-    baseThreshold: 0.40,
+    defaultEnabled: false,
+    baseThreshold: 0.52,
     confirmFrames: 2,
-    strongSingle: 0.62,
+    strongSingle: 0.76,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 90,
+    priority: 86,
     accentHex: '#C2410C',
   },
-
-  // Doors & Communication (priority 85)
   knock: {
     id: 'knock',
     categoryId: 'doors',
-    label: 'Door knock',
+    label: 'Door knock & loud thud',
     shortLabel: 'Knock',
-    description: 'Crisp wooden door knocks with acoustic verification.',
-    yamnetLabels: ['Knock'],
-    defaultEnabled: true,
-    baseThreshold: 0.48,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 85,
-    accentHex: '#B45309',
-  },
-  doorbell: {
-    id: 'doorbell',
-    categoryId: 'doors',
-    label: 'Doorbell & chime',
-    shortLabel: 'Doorbell',
-    description: 'Doorbells, ding-dong chimes, and entry bells.',
-    yamnetLabels: ['Doorbell', 'Ding-dong', 'Chime', 'Bell', 'Wind chime', 'Tubular bells'],
-    defaultEnabled: true,
-    baseThreshold: 0.40,
-    minTonalityDb: 7,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 85,
-    accentHex: '#4338CA',
-  },
-  phone_ring: {
-    id: 'phone_ring',
-    categoryId: 'doors',
-    label: 'Phone ringing',
-    shortLabel: 'Phone Ring',
-    description: 'Landline telephone bells and mobile ringtones.',
-    yamnetLabels: ['Telephone bell ringing', 'Ringtone', 'Telephone'],
-    defaultEnabled: true,
-    baseThreshold: 0.40,
-    minTonalityDb: 7,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 85,
-    accentHex: '#4338CA',
-  },
-  door_slam: {
-    id: 'door_slam',
-    categoryId: 'doors',
-    label: 'Door slam',
-    shortLabel: 'Door Slam',
-    description: 'Heavy door closing or slam impact.',
-    yamnetLabels: ['Slam'],
+    description: 'Door knocks, loud thuds, and slams, with strict acoustic checks.',
+    yamnetLabels: ['Knock', 'Thump, thud', 'Slam'],
     defaultEnabled: false,
-    baseThreshold: 0.52,
+    baseThreshold: 0.62,
+    strongSingle: 0.76,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 82,
+    priority: 80,
     accentHex: '#B45309',
   },
+};
 
-  // People & Attention (priority 65, ALL defaultEnabled: false)
-  clap_snap: {
-    id: 'clap_snap',
-    categoryId: 'people',
-    label: 'Clap & finger snap',
-    shortLabel: 'Clap / Snap',
-    description: 'Opt-in hand claps, finger snaps, and applause.',
-    yamnetLabels: ['Clapping', 'Finger snapping', 'Applause'],
-    defaultEnabled: false,
-    baseThreshold: 0.46,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 65,
-    accentHex: '#0F766E',
-  },
-  shout: {
+export const BUILT_IN_TRIGGER_IDS: readonly BuiltInTriggerId[] = Object.keys(
+  SOUND_DEFINITIONS,
+) as BuiltInTriggerId[];
+
+export const EXTRA_YAMNET_LIBRARY: readonly SoundDefinition[] = [
+  {
     id: 'shout',
-    categoryId: 'people',
+    categoryId: 'library',
     label: 'Shout & scream',
     shortLabel: 'Shout',
     description: 'Opt-in raised voices, calls, and screams.',
@@ -415,10 +284,11 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 65,
     accentHex: '#0F766E',
+    isExtraLibrary: true,
   },
-  whistle: {
+  {
     id: 'whistle',
-    categoryId: 'people',
+    categoryId: 'library',
     label: 'Whistle',
     shortLabel: 'Whistle',
     description: 'Opt-in human whistling or whistle calls.',
@@ -429,10 +299,11 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 65,
     accentHex: '#0F766E',
+    isExtraLibrary: true,
   },
-  baby_cry: {
+  {
     id: 'baby_cry',
-    categoryId: 'people',
+    categoryId: 'library',
     label: 'Baby & crying',
     shortLabel: 'Baby Cry',
     description: 'Opt-in infant crying and sobbing.',
@@ -444,38 +315,27 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 68,
     accentHex: '#0F766E',
+    isExtraLibrary: true,
   },
-
-  // Home & Pets (priority 60, ALL defaultEnabled: false)
-  dog_bark: {
-    id: 'dog_bark',
-    categoryId: 'home_pets',
-    label: 'Dog bark',
-    shortLabel: 'Dog Bark',
-    description: 'Opt-in dog barking.',
-    yamnetLabels: ['Bark', 'Dog'],
+  {
+    id: 'car_alarm',
+    categoryId: 'library',
+    label: 'Car alarm',
+    shortLabel: 'Car Alarm',
+    description: 'Repeating vehicle security alarm.',
+    yamnetLabels: ['Car alarm'],
     defaultEnabled: false,
-    baseThreshold: 0.46,
+    baseThreshold: 0.42,
+    confirmFrames: 2,
+    strongSingle: 0.65,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 60,
-    accentHex: '#4338CA',
+    priority: 98,
+    accentHex: '#DC2626',
+    isExtraLibrary: true,
   },
-  cat_meow: {
-    id: 'cat_meow',
-    categoryId: 'home_pets',
-    label: 'Cat meow',
-    shortLabel: 'Cat Meow',
-    description: 'Opt-in cat meowing.',
-    yamnetLabels: ['Meow', 'Cat'],
-    defaultEnabled: false,
-    baseThreshold: 0.46,
-    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
-    priority: 60,
-    accentHex: '#4338CA',
-  },
-  glass_break: {
+  {
     id: 'glass_break',
-    categoryId: 'home_pets',
+    categoryId: 'library',
     label: 'Glass shatter',
     shortLabel: 'Glass Break',
     description: 'Opt-in breaking or shattering glass.',
@@ -485,10 +345,39 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 64,
     accentHex: '#4338CA',
+    isExtraLibrary: true,
   },
-  running_water: {
+  {
+    id: 'dog_bark',
+    categoryId: 'library',
+    label: 'Dog bark',
+    shortLabel: 'Dog Bark',
+    description: 'Opt-in dog barking.',
+    yamnetLabels: ['Bark', 'Dog'],
+    defaultEnabled: false,
+    baseThreshold: 0.46,
+    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
+    priority: 60,
+    accentHex: '#4338CA',
+    isExtraLibrary: true,
+  },
+  {
+    id: 'cat_meow',
+    categoryId: 'library',
+    label: 'Cat meow',
+    shortLabel: 'Cat Meow',
+    description: 'Opt-in cat meowing.',
+    yamnetLabels: ['Meow', 'Cat'],
+    defaultEnabled: false,
+    baseThreshold: 0.46,
+    cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
+    priority: 60,
+    accentHex: '#4338CA',
+    isExtraLibrary: true,
+  },
+  {
     id: 'running_water',
-    categoryId: 'home_pets',
+    categoryId: 'library',
     label: 'Running water',
     shortLabel: 'Water Tap',
     description: 'Opt-in faucet or sink running water.',
@@ -500,10 +389,11 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 60,
     accentHex: '#4338CA',
+    isExtraLibrary: true,
   },
-  car_horn: {
+  {
     id: 'car_horn',
-    categoryId: 'home_pets',
+    categoryId: 'library',
     label: 'Car / air horn',
     shortLabel: 'Car Horn',
     description: 'Opt-in vehicle horn or truck air horn.',
@@ -513,14 +403,8 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 62,
     accentHex: '#4338CA',
+    isExtraLibrary: true,
   },
-};
-
-export const BUILT_IN_TRIGGER_IDS: readonly BuiltInTriggerId[] = Object.keys(
-  SOUND_DEFINITIONS,
-) as BuiltInTriggerId[];
-
-export const EXTRA_YAMNET_LIBRARY: readonly SoundDefinition[] = [
   {
     id: 'steam_whistle',
     categoryId: 'library',
@@ -850,26 +734,54 @@ export function createDefaultSensitivityOffsets(): Record<string, number> {
   return map;
 }
 
+export const CATALOG_VERSION = 3;
+
 const LEGACY_TRIGGER_EXPANSION: Record<string, readonly BuiltInTriggerId[]> = {
-  alarm: [
-    'smoke_fire',
-    'ambulance',
-    'police',
-    'fire_truck',
-    'siren',
-    'alarm_beep',
-    'microwave',
-    'alarm_clock',
-    'buzzer',
-  ],
+  alarm: ['emergency_siren', 'alarm_beep', 'buzzer'],
   doorbell: ['doorbell', 'phone_ring'],
   knock: ['knock'],
-  attention: ['clap_snap', 'whistle', 'shout'],
+  attention: ['clap_snap'],
+  smoke_fire: ['emergency_siren'],
+  ambulance: ['emergency_siren'],
+  police: ['emergency_siren'],
+  fire_truck: ['emergency_siren'],
+  siren: ['emergency_siren'],
+  microwave: ['alarm_beep'],
+  alarm_clock: ['alarm_beep'],
+  door_slam: ['knock'],
 };
 
+const RETIRED_TRIGGER_KEYS = new Set(
+  Object.keys(LEGACY_TRIGGER_EXPANSION).filter((key) => !(key in SOUND_DEFINITIONS)),
+);
+
+function isKnownTriggerKey(key: string): boolean {
+  return key in SOUND_DEFINITIONS || key in EXTRA_LIBRARY_MAP || isCustomTriggerId(key);
+}
+
+function expandLegacyValues<T>(
+  old: Record<string, unknown>,
+  isValue: (v: unknown) => v is T,
+): Map<string, T[]> {
+  const expanded = new Map<string, T[]>();
+  for (const [legacyKey, targets] of Object.entries(LEGACY_TRIGGER_EXPANSION)) {
+    const val = old[legacyKey];
+    if (!isValue(val)) continue;
+    for (const targetId of targets) {
+      if (targetId !== legacyKey && isValue(old[targetId])) continue;
+      expanded.set(targetId, [...(expanded.get(targetId) ?? []), val]);
+    }
+  }
+  return expanded;
+}
+
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
 /**
- * Migrates a legacy v1 enabledTriggers map (`knock`, `doorbell`, `alarm`, `attention`, `custom`)
- * into the v2 granular 23-sound map, preserving any v2 keys already present.
+ * Maps any older enabledTriggers map (v1 groups or v2 granular ids) onto the
+ * current catalog. Retired ids fold into the sound that absorbed them; a
+ * merged sound stays on if any of the sounds it absorbed was on.
  */
 export function migrateLegacyTriggerMap(
   old: Record<string, boolean> | null | undefined,
@@ -878,32 +790,16 @@ export function migrateLegacyTriggerMap(
   if (!old || typeof old !== 'object') {
     return result;
   }
-
-  // First apply legacy group expansions if v2 keys aren't explicitly set
-  for (const [legacyKey, targets] of Object.entries(LEGACY_TRIGGER_EXPANSION)) {
-    if (typeof old[legacyKey] === 'boolean') {
-      for (const targetId of targets) {
-        if (typeof old[targetId] !== 'boolean') {
-          result[targetId] = old[legacyKey];
-        }
-      }
-    }
+  for (const [targetId, values] of expandLegacyValues(old, isBool)) {
+    result[targetId] = values.some(Boolean);
   }
-
-  // Then overlay any v2 keys, extra library keys, or custom keys directly
   for (const [key, value] of Object.entries(old)) {
-    if (typeof value !== 'boolean') continue;
-    if (key === 'alarm' || key === 'attention') continue;
+    if (!isBool(value) || RETIRED_TRIGGER_KEYS.has(key) || !isKnownTriggerKey(key)) continue;
     result[key] = value;
   }
-
   return result;
 }
 
-/**
- * Migrates a legacy v1 sensitivityOffsets map into the v2 granular map,
- * preserving any v2 keys already present.
- */
 export function migrateLegacyOffsetMap(
   old: Record<string, number> | null | undefined,
 ): Record<string, number> {
@@ -911,23 +807,12 @@ export function migrateLegacyOffsetMap(
   if (!old || typeof old !== 'object') {
     return result;
   }
-
-  for (const [legacyKey, targets] of Object.entries(LEGACY_TRIGGER_EXPANSION)) {
-    const val = old[legacyKey];
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      for (const targetId of targets) {
-        if (typeof old[targetId] !== 'number') {
-          result[targetId] = val;
-        }
-      }
-    }
+  for (const [targetId, values] of expandLegacyValues(old, isFiniteNumber)) {
+    result[targetId] = values[0];
   }
-
   for (const [key, value] of Object.entries(old)) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-    if (key === 'alarm' || key === 'attention') continue;
+    if (!isFiniteNumber(value) || RETIRED_TRIGGER_KEYS.has(key) || !isKnownTriggerKey(key)) continue;
     result[key] = value;
   }
-
   return result;
 }

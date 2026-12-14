@@ -254,6 +254,7 @@ describe('SoundMonitor', () => {
     });
 
     const info = await monitor.init();
+    monitor.setTriggerEnabled('knock', true);
     expect(info.loadTimeMs).toBe(4);
     expect(monitor.getState().modelReady).toBe(true);
     expect(monitor.getState().workerActive).toBe(false);
@@ -438,6 +439,7 @@ describe('SoundMonitor', () => {
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await monitor.init();
+    monitor.setTriggerEnabled('knock', true);
     await monitor.arm();
 
     const calPromise = monitor.calibrateRoom(3000);

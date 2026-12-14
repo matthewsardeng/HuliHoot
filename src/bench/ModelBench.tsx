@@ -120,6 +120,7 @@ function triggerIcon(id: TriggerId) {
     case 'doorbell':
     case 'phone_ring':
       return <Bell className="h-4 w-4" aria-hidden="true" />;
+    case 'emergency_siren':
     case 'smoke_fire':
     case 'ambulance':
     case 'police':
@@ -1030,6 +1031,7 @@ export function ModelBench() {
                         type="button"
                         role="switch"
                         aria-checked={enabledTriggers[id]}
+                        data-testid={`trigger-toggle-${id}`}
                         onClick={() => handleToggleTrigger(id)}
                         className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                           enabledTriggers[id]

@@ -54,6 +54,29 @@ export const KNOCK_COMPETING_CLASSES: readonly string[] = [
   'Rustle',
 ];
 
+/**
+ * Everyday sounds that often get mistaken for alert sounds. Any non-emergency
+ * candidate is rejected for the frame when one of these is the top class with
+ * a confident score, or clearly outscores the candidate.
+ */
+export const GLOBAL_COMPETING_CLASSES: readonly string[] = [
+  'Speech',
+  'Conversation',
+  'Music',
+  'Singing',
+  'Typing',
+  'Computer keyboard',
+  'Clicking',
+  'Chatter',
+  'Television',
+  'Walk, footsteps',
+  'Rustle',
+  'Scratch',
+];
+export const COMPETING_TOP1_MIN_SCORE = 0.42;
+export const COMPETING_RATIO = 1.15;
+export const COMPETING_MIN_SCORE = 0.32;
+
 /** Background classes that tighten trigger thresholds when present. */
 const BACKGROUND_SUPPRESSION_CLASSES: ReadonlyArray<{
   label: string;
@@ -116,8 +139,10 @@ export const SELF_MUTE_DURATION_MS = 1500;
 export const FALSE_ALARM_BUMP = 0.08;
 export const MIN_THRESHOLD_OFFSET = -0.2;
 export const MAX_THRESHOLD_OFFSET = 0.2;
-export const LOW_MID_KNOCK_MIN_DB = 3.0;
-export const KNOCK_MIN_CREST_DB = 8.0;
+export const LOW_MID_KNOCK_MIN_DB = 4.0;
+export const KNOCK_MIN_CREST_DB = 10.0;
+export const KNOCK_EXTRA_SNR_DB = 4;
+export const CLAP_MIN_CREST_DB = 9.0;
 export const KNOCK_STRONG_SINGLE_MARGIN = 0.14;
 export const CROSS_TRIGGER_REFRACTORY_MS = 400;
 export const MAX_CUSTOM_FINGERPRINTS = 8;
@@ -385,21 +410,38 @@ export class HybridFusionEngine {
   ): { score: number; matchedLabel: string } {
     let bestScore = 0;
     let bestLabel = labels[0] ?? '';
-    let secondBest = 0;
 
     for (const label of labels) {
       const s = scoresByLabel[label] ?? 0;
       if (s > bestScore) {
-        secondBest = bestScore;
         bestScore = s;
         bestLabel = label;
-      } else if (s > secondBest) {
-        secondBest = s;
       }
     }
 
-    const combined = Math.min(1, bestScore + secondBest * 0.45);
-    return { score: combined, matchedLabel: bestLabel };
+    return { score: bestScore, matchedLabel: bestLabel };
+  }
+
+  private findCompetingClass(
+    yamnet: YamnetFrame,
+    candidateScore: number,
+  ): { label: string; score: number } | null {
+    const top1 = yamnet.topCategories[0];
+    if (
+      top1 &&
+      top1.score >= COMPETING_TOP1_MIN_SCORE &&
+      GLOBAL_COMPETING_CLASSES.includes(top1.categoryName)
+    ) {
+      return { label: top1.categoryName, score: top1.score };
+    }
+    let winner: { label: string; score: number } | null = null;
+    for (const cls of GLOBAL_COMPETING_CLASSES) {
+      const s = yamnet.scoresByLabel[cls] ?? 0;
+      if (s >= COMPETING_MIN_SCORE && s >= candidateScore * COMPETING_RATIO && s > (winner?.score ?? 0)) {
+        winner = { label: cls, score: s };
+      }
+    }
+    return winner;
   }
 
   private scoreKnock(scoresByLabel: Record<string, number>): {
@@ -407,13 +449,8 @@ export class HybridFusionEngine {
     knockPrimary: number;
     matchedLabel: string;
   } {
-    const knockPrimary = scoresByLabel['Knock'] ?? 0;
-    const doorScore = scoresByLabel['Door'] ?? 0;
-    // Strictly primary 'Knock' ONLY, with optional +0.22 * 'Door' ONLY when Knock >= 0.24.
-    // NEVER include 'Wood', 'Tap', 'Thump, thud', or 'Slam'.
-    const combined =
-      knockPrimary >= 0.24 ? Math.min(1, knockPrimary + 0.22 * doorScore) : knockPrimary;
-    return { score: combined, knockPrimary, matchedLabel: 'Knock' };
+    const { score, matchedLabel } = this.scoreLabels(SOUND_DEFINITIONS.knock.yamnetLabels, scoresByLabel);
+    return { score, knockPrimary: scoresByLabel['Knock'] ?? 0, matchedLabel };
   }
 
   evaluate(params: {
@@ -427,6 +464,7 @@ export class HybridFusionEngine {
     customSimilarityOverride?: number;
     customSimilaritiesOverride?: Record<string, number>;
     cooldownOverrideMs?: number;
+    emergencyOnly?: boolean;
   }): FusionDecision {
     const {
       nowMs,
@@ -439,6 +477,7 @@ export class HybridFusionEngine {
       customSimilarityOverride,
       customSimilaritiesOverride,
       cooldownOverrideMs,
+      emergencyOnly = false,
     } = params;
 
     const preset = ENVIRONMENT_PRESETS[this.config.presetId];
@@ -465,13 +504,6 @@ export class HybridFusionEngine {
       return prev === undefined || nowMs - prev >= cooldown;
     };
 
-    // Check specific emergency sirens so general 'siren' yields when ambulance/police/fire_truck >= 0.25
-    const specificSirenPeak = Math.max(
-      yamnet.scoresByLabel['Ambulance (siren)'] ?? 0,
-      yamnet.scoresByLabel['Police car (siren)'] ?? 0,
-      yamnet.scoresByLabel['Fire engine, fire truck (siren)'] ?? 0,
-    );
-
     // Collect active definitions: all 23 built-ins + added extra library sounds
     const definitionsToEvaluate: SoundDefinition[] = BUILT_IN_TRIGGER_IDS.map(
       (id) => SOUND_DEFINITIONS[id],
@@ -487,7 +519,7 @@ export class HybridFusionEngine {
       const isEnabled = Boolean(this.config.enabledTriggers[id]);
 
       // Skip disabled triggers completely (0% false-alarm surface)
-      if (!isEnabled) {
+      if (!isEnabled || (emergencyOnly && !def.isEmergency)) {
         this.consecutiveHits.delete(id);
         continue;
       }
@@ -514,7 +546,6 @@ export class HybridFusionEngine {
       if (id === 'knock') {
         const { score, matchedLabel } = this.scoreKnock(yamnet.scoresByLabel);
 
-        // Competing-class rejection
         const competingFloor = Math.max(0.35, score * 0.9);
         let competingWinner: string | null = null;
         let competingScore = 0;
@@ -525,9 +556,13 @@ export class HybridFusionEngine {
             competingWinner = cls;
           }
         }
+        const globalCompeting = this.findCompetingClass(yamnet, score);
+        if (!competingWinner && globalCompeting) {
+          competingWinner = globalCompeting.label;
+          competingScore = globalCompeting.score;
+        }
 
-        // Acoustic sanity gates
-        const rmsSnrPassed = dsp.rmsSnrDb >= minSnr - 2;
+        const rmsSnrPassed = dsp.rmsSnrDb >= minSnr + KNOCK_EXTRA_SNR_DB;
         const crestPassed = dsp.crestFactorDb >= KNOCK_MIN_CREST_DB;
         const lowMidPassed = dsp.lowMidDominanceDb >= LOW_MID_KNOCK_MIN_DB;
         const acousticSanity = rmsSnrPassed && snrPassed && crestPassed && lowMidPassed;
@@ -579,20 +614,23 @@ export class HybridFusionEngine {
         continue;
       }
 
-      // General siren yields if a specific emergency siren (ambulance/police/fire_truck) >= 0.25
-      if (id === 'siren' && specificSirenPeak >= 0.25) {
-        this.consecutiveHits.delete(id);
+      const { score, matchedLabel } = this.scoreLabels(def.yamnetLabels, yamnet.scoresByLabel);
+
+      const competing = def.isEmergency ? null : this.findCompetingClass(yamnet, score);
+      if (competing) {
+        this.consecutiveHits.set(id, 0);
         evaluations[id] = {
           triggerId: id,
-          rawScore: 0,
+          rawScore: score,
           effectiveThreshold,
           passed: false,
-          reason: 'Yielded to specific emergency siren',
+          reason: `Rejected competing sound (${competing.label} ${Math.round(competing.score * 100)}%)`,
         };
         continue;
       }
 
-      const { score, matchedLabel } = this.scoreLabels(def.yamnetLabels, yamnet.scoresByLabel);
+      const impulseSupport =
+        id !== 'clap_snap' || (dsp.crestFactorDb >= CLAP_MIN_CREST_DB && dsp.rmsSnrDb >= minSnr);
       const strongSingleThreshold =
         def.strongSingle !== undefined
           ? clampBuiltInThreshold(
@@ -605,7 +643,7 @@ export class HybridFusionEngine {
         dsp.tonalityDb >= def.minTonalityDb ||
         score >= strongSingleThreshold;
 
-      const frameHit = snrPassed && tonalSupport && score >= effectiveThreshold;
+      const frameHit = snrPassed && tonalSupport && impulseSupport && score >= effectiveThreshold;
 
       let confirmed = frameHit;
       let hitCount = 0;
@@ -628,11 +666,13 @@ export class HybridFusionEngine {
           ? `Below SNR gate (+${dsp.effectiveSnrDb.toFixed(0)} dB < +${minSnr} dB)`
           : !tonalSupport
             ? `Below tonality gate (${dsp.tonalityDb.toFixed(1)} dB < ${def.minTonalityDb} dB)`
-            : confirmed
-              ? `${matchedLabel} (${Math.round(score * 100)}%)`
-              : frameHit && def.confirmFrames && def.confirmFrames > 1
-                ? `${hitCount}/${def.confirmFrames} confirmation frames`
-                : 'Below threshold',
+            : !impulseSupport
+              ? `Rejected non-impulsive sound (crest ${dsp.crestFactorDb.toFixed(1)} dB)`
+              : confirmed
+                ? `${matchedLabel} (${Math.round(score * 100)}%)`
+                : frameHit && def.confirmFrames && def.confirmFrames > 1
+                  ? `${hitCount}/${def.confirmFrames} confirmation frames`
+                  : 'Below threshold',
       };
 
       if (confirmed && checkCooldown(id, def.cooldownMs)) {
@@ -648,8 +688,9 @@ export class HybridFusionEngine {
     }
 
     // Evaluate custom 2s 32-band spectral fingerprints (up to 8; supports legacy single arg)
-    const activeFingerprints: CustomFingerprint[] =
-      customFingerprints && customFingerprints.length > 0
+    const activeFingerprints: CustomFingerprint[] = emergencyOnly
+      ? []
+      : customFingerprints && customFingerprints.length > 0
         ? customFingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS)
         : customFingerprint
           ? [customFingerprint]

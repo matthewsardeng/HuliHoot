@@ -39,7 +39,10 @@ describe('Sheet', () => {
     const html = renderToStaticMarkup(
       createElement(Sheet, { open: true, onClose: noop, title: 'Options and tuning', description: 'Desc', children: 'Body' }),
     );
-    expect(html).toContain('<dialog');
+    expect(html).not.toContain('<dialog');
+    expect(html).toContain('class="hoot-sheet"');
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
     expect(html).toContain('hoot-sheet-backdrop');
     expect(html).toContain('aria-labelledby=');
     expect(html).toContain('aria-describedby=');
@@ -291,7 +294,7 @@ describe('ListenInstrument multi-alert stack', () => {
     const a2: AlertEvent = {
       id: 'a2',
       triggerId: 'doorbell',
-      label: 'Doorbell & chime',
+      label: 'Doorbell & Chime',
       timestampMs: Date.UTC(2026, 0, 1, 9, 29),
       confidence: 0.88,
       snrDb: 14,
@@ -309,12 +312,12 @@ describe('ListenInstrument multi-alert stack', () => {
     expect(html).toContain('Clear all');
     expect(html).toContain('From Hallway Phone');
     expect(html).toContain('Door knock');
-    expect(html).toContain('Doorbell &amp; chime');
+    expect(html).toContain('Doorbell &amp; Chime');
   });
 });
 
 describe('ProfileBar & CategorySoundList', () => {
-  it('renders built-in profiles and 5 sound categories', () => {
+  it('renders built-in profiles and a flat list of 7 core sounds with 3 optional ones below a divider', () => {
     const profHtml = renderToStaticMarkup(createElement(ProfileBar, { snapshot: base, actions }));
     expect(profHtml).toContain('Everyday');
     expect(profHtml).toContain('Gaming');
@@ -324,11 +327,21 @@ describe('ProfileBar & CategorySoundList', () => {
     const catHtml = renderToStaticMarkup(
       createElement(CategorySoundList, { snapshot: base, actions, onTeachSound: noop }),
     );
-    expect(catHtml).toContain('Emergency &amp; Safety');
-    expect(catHtml).toContain('Alarms &amp; Appliances');
-    expect(catHtml).toContain('Doors &amp; Communication');
-    expect(catHtml).toContain('People &amp; Attention');
-    expect(catHtml).toContain('Home, Pets &amp; Street');
+    const order = [
+      'Emergency &amp; Sirens',
+      'Doorbell &amp; Chime',
+      'Appliance &amp; Timer Beep',
+      'Clap &amp; Finger Snap',
+      'Optional sounds (off by default)',
+      'Phone Ring',
+      'Buzzer',
+      'Door knock &amp; loud thud',
+    ];
+    const positions = order.map((text) => catHtml.indexOf(text));
+    expect(positions.every((pos) => pos >= 0)).toBe(true);
+    expect([...positions].sort((x, y) => x - y)).toEqual(positions);
+    expect(catHtml).not.toContain('Home, Pets');
+    expect(catHtml).not.toContain('aria-expanded');
     expect(catHtml).toContain('Your custom sounds');
   });
 });

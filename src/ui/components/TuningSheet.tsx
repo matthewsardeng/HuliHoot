@@ -32,14 +32,13 @@ export interface TuningSheetProps {
 const PRESET_ORDER: EnvironmentPresetId[] = ['quiet', 'fan_ac', 'noisy_cafe'];
 
 const TEST_ALERT_IDS: readonly TriggerId[] = [
-  'knock',
+  'emergency_siren',
   'doorbell',
-  'smoke_fire',
   'alarm_beep',
+  'clap_snap',
   'phone_ring',
-  'baby_cry',
-  'dog_bark',
-  'siren',
+  'buzzer',
+  'knock',
 ];
 
 export function snapToStep(value: number): number {

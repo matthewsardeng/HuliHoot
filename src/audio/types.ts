@@ -1,5 +1,6 @@
 import {
   BUILT_IN_TRIGGER_IDS,
+  CATALOG_VERSION,
   createDefaultEnabledTriggers,
   createDefaultSensitivityOffsets,
   DEFAULT_TRIGGER_COOLDOWN_MS,
@@ -29,6 +30,7 @@ import {
 
 export {
   BUILT_IN_TRIGGER_IDS,
+  CATALOG_VERSION,
   createDefaultEnabledTriggers,
   createDefaultSensitivityOffsets,
   DEFAULT_TRIGGER_COOLDOWN_MS,
@@ -74,21 +76,21 @@ export const ENVIRONMENT_PRESETS: Record<EnvironmentPresetId, EnvironmentPreset>
     label: 'Quiet Room',
     description: 'Home office, study, or bedroom with minimal background hum.',
     confidenceOffset: 0,
-    minSnrDb: 8,
+    minSnrDb: 10,
   },
   fan_ac: {
     id: 'fan_ac',
     label: 'Fan / AC',
     description: 'Steady air-conditioning, ceiling fan, or desktop hum.',
     confidenceOffset: 0.04,
-    minSnrDb: 10,
+    minSnrDb: 12,
   },
   noisy_cafe: {
     id: 'noisy_cafe',
     label: 'Noisy Cafe',
     description: 'Ambient chatter, background music, or street traffic.',
     confidenceOffset: 0.09,
-    minSnrDb: 13,
+    minSnrDb: 15,
   },
 };
 
