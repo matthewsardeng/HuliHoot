@@ -347,4 +347,163 @@ describe('LiveHootAdapter', () => {
     expect(adapter.getSnapshot().wakeLockActive).toBe(false);
     adapter.dispose();
   });
+
+  it('propagates mic permission errors from calibrateRoom and startTeachSound while resolving cleanly on disarm and too_quiet teach', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const failingMonitor = new SoundMonitor({
+      workerFactory: () => {
+        throw new Error('Use main thread in unit test');
+      },
+      micFactory: (cb) => ({
+        isArmed: () => false,
+        arm: async () => {
+          cb.onError?.({
+            code: 'permission_denied',
+            message: 'Microphone permission was denied.',
+          });
+          throw new Error('Microphone permission was denied.');
+        },
+        disarm: async () => {},
+      }),
+      yamnetFactory: () => createFakeYamnet(),
+      telemetryThrottleMs: 0,
+    });
+
+    const failingAdapter = new LiveHootAdapter({
+      monitor: failingMonitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await failingAdapter.whenHydrated();
+    await expect(failingAdapter.actions.calibrateRoom()).rejects.toThrow(
+      'Microphone permission was denied.',
+    );
+    await expect(failingAdapter.actions.startTeachSound('Kettle')).rejects.toThrow(
+      'Microphone permission was denied.',
+    );
+    failingAdapter.dispose();
+
+    const db = new HootDb({ indexedDB: null });
+    const { monitor, getMic } = createSilentSoundMonitor();
+    const adapter = new LiveHootAdapter({
+      monitor,
+      db,
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+
+    const calPromise = adapter.actions.calibrateRoom();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    adapter.actions.disarm();
+    await expect(calPromise).resolves.toBeUndefined();
+
+    const teachCancelPromise = adapter.actions.startTeachSound('Kettle');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    adapter.actions.disarm();
+    await expect(teachCancelPromise).resolves.toBeUndefined();
+
+    const teachQuietPromise = adapter.actions.startTeachSound('Whisper');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const mic = getMic()!;
+    const silentChunk = new Float32Array(DSP_FFT_SIZE);
+    for (let ts = 1000; ts <= 3500; ts += 100) {
+      mic.emitPcm(silentChunk, 16000, ts);
+    }
+    await expect(teachQuietPromise).resolves.toBeUndefined();
+    expect(adapter.getSnapshot().teach.lastResult?.quality).toBe('too_quiet');
+    expect(await db.loadCustomFingerprint()).toBeNull();
+
+    adapter.dispose();
+    warnSpy.mockRestore();
+  });
+
+  it('updates offlineReady reactively on serviceWorker.ready and controllerchange and cleans up listener on dispose', async () => {
+    let resolveReady!: (reg: ServiceWorkerRegistration) => void;
+    const readyPromise = new Promise<ServiceWorkerRegistration>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const addReadyListener = vi.fn();
+    const removeReadyListener = vi.fn();
+    const swReadyNav = {
+      onLine: true,
+      serviceWorker: {
+        controller: null,
+        getRegistration: vi.fn(async () => undefined),
+        ready: readyPromise,
+        addEventListener: addReadyListener,
+        removeEventListener: removeReadyListener,
+      },
+    } as unknown as Navigator;
+
+    const readyAdapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: swReadyNav,
+    });
+
+    await readyAdapter.whenHydrated();
+    expect(readyAdapter.getSnapshot().offlineReady).toBe(false);
+
+    resolveReady({ active: {} as ServiceWorker } as ServiceWorkerRegistration);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(readyAdapter.getSnapshot().offlineReady).toBe(true);
+
+    readyAdapter.dispose();
+    expect(removeReadyListener).toHaveBeenCalledWith('controllerchange', expect.any(Function));
+
+    let controllerChangeHandler: (() => void) | null = null;
+    const addCtrlListener = vi.fn((event: string, listener: () => void) => {
+      if (event === 'controllerchange') {
+        controllerChangeHandler = listener;
+      }
+    });
+    const removeCtrlListener = vi.fn();
+    const swCtrlNav = {
+      onLine: true,
+      serviceWorker: {
+        controller: null,
+        getRegistration: vi.fn(async () => undefined),
+        ready: new Promise<ServiceWorkerRegistration>(() => {}),
+        addEventListener: addCtrlListener,
+        removeEventListener: removeCtrlListener,
+      },
+    } as unknown as Navigator;
+
+    const ctrlAdapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: swCtrlNav,
+    });
+
+    await ctrlAdapter.whenHydrated();
+    expect(ctrlAdapter.getSnapshot().offlineReady).toBe(false);
+    expect(controllerChangeHandler).not.toBeNull();
+
+    controllerChangeHandler!();
+    expect(ctrlAdapter.getSnapshot().offlineReady).toBe(true);
+
+    ctrlAdapter.dispose();
+    expect(removeCtrlListener).toHaveBeenCalledWith('controllerchange', controllerChangeHandler);
+  });
 });

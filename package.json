@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "sync:models": "node scripts/sync-models.mjs",
-    "verify:model": "node scripts/verify-real-model.mjs"
+    "verify:model": "node scripts/verify-real-model.mjs",
+    "verify:prod": "node scripts/verify-production.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-audio": "0.10.21",

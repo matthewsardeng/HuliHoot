@@ -145,6 +145,7 @@ export class LiveHootAdapter implements HootController {
   private pendingFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private simulatedSeq = 0;
   private disposed = false;
+  private swControllerBound = false;
   private unsubscribeMonitor: (() => void) | null = null;
   private unsubscribeAlerts: (() => void) | null = null;
   private readonly hydrationPromise: Promise<void>;
@@ -160,6 +161,12 @@ export class LiveHootAdapter implements HootController {
     if (this.disposed) return;
     this.isOnline = false;
     this.accountSync.setOnline(false);
+    this.rebuildAndEmitImmediate();
+  };
+
+  private readonly handleSwControllerChange = (): void => {
+    if (this.disposed || this.offlineReady) return;
+    this.offlineReady = true;
     this.rebuildAndEmitImmediate();
   };
 
@@ -300,7 +307,15 @@ export class LiveHootAdapter implements HootController {
     calibrateRoom: async () => {
       if (this.disposed) return;
       const baseline = await this.monitor.calibrateRoom();
-      if (this.disposed || !baseline) return;
+      if (this.disposed) return;
+      if (!baseline) {
+        const state = this.monitor.getState();
+        const reason = state.micError?.message ?? state.modelError;
+        if (reason) {
+          throw new Error(reason);
+        }
+        return;
+      }
       this.dirtyFields.add('baseline');
       void this.db.savePreferences({ baseline });
       this.rebuildAndEmitImmediate();
@@ -309,7 +324,16 @@ export class LiveHootAdapter implements HootController {
     startTeachSound: async (label: string) => {
       if (this.disposed) return;
       const fp = await this.monitor.startTeachSound(label);
-      if (this.disposed || !fp || fp.quality !== 'good') return;
+      if (this.disposed) return;
+      if (!fp) {
+        const state = this.monitor.getState();
+        const reason = state.micError?.message ?? state.modelError;
+        if (reason) {
+          throw new Error(reason);
+        }
+        return;
+      }
+      if (fp.quality !== 'good') return;
       this.dirtyFields.add('customFingerprint');
       await this.db.saveCustomFingerprint(fp);
       void this.accountSync.syncCustomFingerprint(fp);
@@ -546,6 +570,17 @@ export class LiveHootAdapter implements HootController {
       this.win.removeEventListener('offline', this.handleOffline);
     }
 
+    if (
+      this.swControllerBound &&
+      typeof this.nav?.serviceWorker?.removeEventListener === 'function'
+    ) {
+      this.nav.serviceWorker.removeEventListener(
+        'controllerchange',
+        this.handleSwControllerChange,
+      );
+      this.swControllerBound = false;
+    }
+
     this.unsubscribeMonitor?.();
     this.unsubscribeMonitor = null;
     this.unsubscribeAlerts?.();
@@ -614,17 +649,34 @@ export class LiveHootAdapter implements HootController {
   }
 
   private async checkOfflineReady(): Promise<void> {
-    if (!this.nav || !('serviceWorker' in this.nav)) return;
+    if (!this.nav || !('serviceWorker' in this.nav) || !this.nav.serviceWorker) return;
     try {
-      if (this.nav.serviceWorker.controller) {
+      const sw = this.nav.serviceWorker;
+      if (sw.controller) {
         this.offlineReady = true;
         this.rebuildAndEmitImmediate();
         return;
       }
-      const registration = await this.nav.serviceWorker.getRegistration();
-      if (!this.disposed && registration?.active) {
+      if (typeof sw.addEventListener === 'function' && !this.swControllerBound) {
+        sw.addEventListener('controllerchange', this.handleSwControllerChange);
+        this.swControllerBound = true;
+      }
+      const registration = await sw.getRegistration?.();
+      if (this.disposed) return;
+      if (registration?.active) {
         this.offlineReady = true;
         this.rebuildAndEmitImmediate();
+        return;
+      }
+      if (typeof sw.ready?.then === 'function') {
+        void sw.ready.then(
+          (reg) => {
+            if (this.disposed || this.offlineReady || !reg?.active) return;
+            this.offlineReady = true;
+            this.rebuildAndEmitImmediate();
+          },
+          () => undefined,
+        );
       }
     } catch {
       // Service worker unavailable
