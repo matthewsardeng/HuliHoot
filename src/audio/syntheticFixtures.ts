@@ -82,6 +82,64 @@ export function generateDoorKnock(
   return clampPcm(out);
 }
 
+/** Rapid mechanical keyboard typing bursts (2.8–5.8 kHz key clacks with minimal low-mid body). */
+export function generateKeyboardTyping(
+  durationSec = 1.6,
+  amplitude = 0.52,
+  sampleRate = YAMNET_SAMPLE_RATE,
+): Float32Array {
+  const len = Math.floor(durationSec * sampleRate);
+  const out = generateSilence(durationSec, sampleRate);
+  const rng = createRng(505);
+  const keyTimesSec = [0.14, 0.29, 0.43, 0.59, 0.74, 0.91, 1.08, 1.26];
+
+  for (const hitSec of keyTimesSec) {
+    if (hitSec >= durationSec) break;
+    const start = Math.floor(hitSec * sampleRate);
+    const clickSamples = Math.floor(0.014 * sampleRate);
+    for (let k = 0; k < clickSamples && start + k < len; k++) {
+      const dt = k / sampleRate;
+      const env = Math.min(1, dt / 0.0004) * Math.exp(-dt * 480);
+      const n = rng() * 2 - 1;
+      const clack =
+        0.58 * Math.sin(2 * Math.PI * 3350 * dt) +
+        0.44 * Math.sin(2 * Math.PI * 4950 * dt) +
+        0.35 * n;
+      out[start + k] += clack * env * amplitude;
+    }
+  }
+  return clampPcm(out);
+}
+
+/** Crisp double mouse click (3.2–6.2 kHz microswitch transient, zero wooden thud). */
+export function generateMouseClicks(
+  durationSec = 1.2,
+  amplitude = 0.5,
+  sampleRate = YAMNET_SAMPLE_RATE,
+): Float32Array {
+  const len = Math.floor(durationSec * sampleRate);
+  const out = generateSilence(durationSec, sampleRate);
+  const rng = createRng(606);
+  const clickTimesSec = [0.22, 0.48];
+
+  for (const hitSec of clickTimesSec) {
+    if (hitSec >= durationSec) break;
+    const start = Math.floor(hitSec * sampleRate);
+    const clickSamples = Math.floor(0.01 * sampleRate);
+    for (let k = 0; k < clickSamples && start + k < len; k++) {
+      const dt = k / sampleRate;
+      const env = Math.min(1, dt / 0.0003) * Math.exp(-dt * 620);
+      const n = rng() * 2 - 1;
+      const snap =
+        0.6 * Math.sin(2 * Math.PI * 3900 * dt) +
+        0.48 * Math.sin(2 * Math.PI * 5600 * dt) +
+        0.3 * n;
+      out[start + k] += snap * env * amplitude;
+    }
+  }
+  return clampPcm(out);
+}
+
 /** Smoke / microwave / digital appliance high-pitched pulsing alarm beep (~3.1 kHz). */
 export function generateAlarmBeep(
   durationSec = 2.0,

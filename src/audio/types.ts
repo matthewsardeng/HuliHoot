@@ -114,6 +114,8 @@ export interface DspFrameMetrics {
   crestFactorDb: number;
   /** Peak band energy minus median band energy (dB) — high (>= 12 dB) for tonal beeps/chimes */
   tonalityDb: number;
+  /** Low-mid (120–900 Hz) minus high-frequency (2.5–8 kHz) excess spectral ratio (dB) */
+  lowMidDominanceDb: number;
   /** 32 log-spaced frequency band energies in dB */
   bandDb: Float32Array;
   /** Broadband RMS minus room floor RMS (dB) */

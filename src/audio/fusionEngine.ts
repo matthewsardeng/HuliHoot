@@ -137,9 +137,19 @@ const SPECIFIC_ALARM_CLASSES: readonly string[] = [
 
 export const SELF_MUTE_DURATION_MS = 1500;
 export const FALSE_ALARM_BUMP = 0.08;
-export const MAX_THRESHOLD_OFFSET = 0.35;
+export const MIN_THRESHOLD_OFFSET = -0.2;
+export const MAX_THRESHOLD_OFFSET = 0.2;
+export const LOW_MID_KNOCK_MIN_DB = 4;
 export const CROSS_TRIGGER_REFRACTORY_MS = 1200;
 const SUPPRESSION_BOOST = 0.1;
+
+function clampThresholdOffset(offset: number): number {
+  return Math.max(MIN_THRESHOLD_OFFSET, Math.min(MAX_THRESHOLD_OFFSET, Number(offset.toFixed(3))));
+}
+
+function clampBuiltInThreshold(value: number): number {
+  return Math.max(0.15, Math.min(0.95, value));
+}
 
 export interface FusionConfig {
   presetId: EnvironmentPresetId;
@@ -183,16 +193,22 @@ export class HybridFusionEngine {
 
   constructor(initialConfig?: Partial<FusionConfig>) {
     const defaults = createDefaultFusionConfig();
+    const clampedOffsets = { ...defaults.thresholdOffsets };
+    if (initialConfig?.thresholdOffsets) {
+      for (const id of Object.keys(clampedOffsets) as TriggerId[]) {
+        const val = initialConfig.thresholdOffsets[id];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          clampedOffsets[id] = clampThresholdOffset(val);
+        }
+      }
+    }
     this.config = {
       presetId: initialConfig?.presetId ?? defaults.presetId,
       enabledTriggers: {
         ...defaults.enabledTriggers,
         ...(initialConfig?.enabledTriggers ?? {}),
       },
-      thresholdOffsets: {
-        ...defaults.thresholdOffsets,
-        ...(initialConfig?.thresholdOffsets ?? {}),
-      },
+      thresholdOffsets: clampedOffsets,
     };
   }
 
@@ -212,15 +228,32 @@ export class HybridFusionEngine {
     this.config.enabledTriggers[triggerId] = enabled;
   }
 
-  /** 1-tap "False alarm?" local threshold tuner (+0.08, safely clamped). */
-  recordFalseAlarm(triggerId: TriggerId): number {
-    const current = this.config.thresholdOffsets[triggerId] ?? 0;
-    const next = Math.min(MAX_THRESHOLD_OFFSET, Number((current + FALSE_ALARM_BUMP).toFixed(3)));
+  setSensitivityOffset(triggerId: TriggerId, offset: number): number {
+    const next = clampThresholdOffset(offset);
     this.config.thresholdOffsets[triggerId] = next;
     return next;
   }
 
-  resetThresholdOffsets(): void {
+  /** Raises trigger threshold on false-alarm feedback (clamped to [-0.20, +0.20]). */
+  recordFalseAlarm(triggerId: TriggerId, step = FALSE_ALARM_BUMP): number {
+    const current = this.config.thresholdOffsets[triggerId] ?? 0;
+    const next = clampThresholdOffset(current + step);
+    this.config.thresholdOffsets[triggerId] = next;
+    return next;
+  }
+
+  undoFalseAlarm(triggerId: TriggerId, step = FALSE_ALARM_BUMP): number {
+    const current = this.config.thresholdOffsets[triggerId] ?? 0;
+    const next = clampThresholdOffset(current - step);
+    this.config.thresholdOffsets[triggerId] = next;
+    return next;
+  }
+
+  resetThresholdOffsets(triggerId?: TriggerId): void {
+    if (triggerId) {
+      this.config.thresholdOffsets[triggerId] = 0;
+      return;
+    }
     (Object.keys(this.config.thresholdOffsets) as TriggerId[]).forEach((id) => {
       this.config.thresholdOffsets[id] = 0;
     });
@@ -246,11 +279,16 @@ export class HybridFusionEngine {
    */
   recordDspImpulse(dsp: DspFrameMetrics): boolean {
     const preset = ENVIRONMENT_PRESETS[this.config.presetId];
+    const minImpulseSnr = Math.max(
+      preset.minSnrDb,
+      preset.minSnrDb + 4 + (this.config.thresholdOffsets.knock ?? 0) * 25,
+    );
     const isSharpPulse =
       !dsp.isClipping &&
-      dsp.effectiveSnrDb >= preset.minSnrDb + 4 &&
+      dsp.effectiveSnrDb >= minImpulseSnr &&
       dsp.crestFactorDb >= 10 &&
-      dsp.tonalityDb < 34;
+      dsp.tonalityDb < 34 &&
+      dsp.lowMidDominanceDb >= LOW_MID_KNOCK_MIN_DB;
 
     if (!isSharpPulse) {
       return false;
@@ -384,15 +422,13 @@ export class HybridFusionEngine {
         yamnet.scoresByLabel,
         ignoreGenericParentAlarm ? SPECIFIC_ALARM_CLASSES : undefined,
       );
-      const effectiveThreshold = Math.min(
-        0.95,
+      const effectiveThreshold = clampBuiltInThreshold(
         TRIGGER_META.alarm.baseThreshold +
           preset.confidenceOffset +
           suppression.thresholdBoost +
           this.config.thresholdOffsets.alarm,
       );
-      const strongSingleThreshold = Math.min(
-        0.95,
+      const strongSingleThreshold = clampBuiltInThreshold(
         0.65 + preset.confidenceOffset + suppression.thresholdBoost + this.config.thresholdOffsets.alarm,
       );
 
@@ -440,12 +476,11 @@ export class HybridFusionEngine {
       }
     }
 
-    // 2. Door Knock (1 strong YAMNet hit + SNR/transient OR DSP double-pulse)
+    // 2. Door Knock (1 strong YAMNet hit + SNR/transient + low-mid body OR DSP double-pulse)
     {
       const id: TriggerId = 'knock';
       const { score, matchedLabel } = this.getBuiltInScore(id, yamnet.scoresByLabel);
-      const effectiveThreshold = Math.min(
-        0.95,
+      const effectiveThreshold = clampBuiltInThreshold(
         TRIGGER_META.knock.baseThreshold +
           preset.confidenceOffset +
           suppression.thresholdBoost +
@@ -453,23 +488,29 @@ export class HybridFusionEngine {
       );
 
       const transientSupport = dsp.crestFactorDb >= 7.5 || score >= effectiveThreshold + 0.15;
+      const lowMidPassed = dsp.lowMidDominanceDb >= LOW_MID_KNOCK_MIN_DB;
       const yamnetConfirmed =
         this.config.enabledTriggers.knock &&
         snrPassed &&
         transientSupport &&
+        lowMidPassed &&
         score >= effectiveThreshold;
 
       // DSP double-pulse fallback only when background music/speech suppression is inactive.
       // Only invoke recordDspImpulse here if caller did not pre-track impulses per audio frame.
       const pulseDetected =
         dspDoublePulseDetected !== undefined ? dspDoublePulseDetected : this.recordDspImpulse(dsp);
+      const minDspFallbackSnr = Math.max(
+        minSnr,
+        minSnr + 4 + (this.config.thresholdOffsets.knock ?? 0) * 25,
+      );
       const dspFallbackConfirmed =
         this.config.enabledTriggers.knock &&
         !suppression.active &&
         pulseDetected &&
         dsp.tonalityDb < 36 &&
-        dsp.effectiveSnrDb >= minSnr + 4 &&
-        this.config.thresholdOffsets.knock < 0.24;
+        lowMidPassed &&
+        dsp.effectiveSnrDb >= minDspFallbackSnr;
 
       const confirmed = yamnetConfirmed || dspFallbackConfirmed;
       const confidence = yamnetConfirmed ? score : Math.max(score, 0.72);
@@ -484,9 +525,11 @@ export class HybridFusionEngine {
           ? 'Disabled'
           : !snrPassed && !dspFallbackConfirmed
             ? `Below SNR gate (+${dsp.effectiveSnrDb.toFixed(0)} dB < +${minSnr} dB)`
-            : confirmed
-              ? `${sourceLabel} (${Math.round(confidence * 100)}%)`
-              : 'Below threshold',
+            : !lowMidPassed && (score >= effectiveThreshold || pulseDetected)
+              ? `Rejected high-frequency transient (${dsp.lowMidDominanceDb.toFixed(1)} dB < +${LOW_MID_KNOCK_MIN_DB} dB low-mid)`
+              : confirmed
+                ? `${sourceLabel} (${Math.round(confidence * 100)}%)`
+                : 'Below threshold',
       };
 
       if (confirmed && checkCooldown('knock')) {
@@ -505,8 +548,7 @@ export class HybridFusionEngine {
     // 3. Doorbell & Ring
     {
       const { score, matchedLabel } = doorbellRaw;
-      const effectiveThreshold = Math.min(
-        0.95,
+      const effectiveThreshold = clampBuiltInThreshold(
         TRIGGER_META.doorbell.baseThreshold +
           preset.confidenceOffset +
           suppression.thresholdBoost +
@@ -549,8 +591,7 @@ export class HybridFusionEngine {
     {
       const id: TriggerId = 'attention';
       const { score, matchedLabel } = this.getBuiltInScore(id, yamnet.scoresByLabel);
-      const effectiveThreshold = Math.min(
-        0.95,
+      const effectiveThreshold = clampBuiltInThreshold(
         TRIGGER_META.attention.baseThreshold +
           preset.confidenceOffset +
           suppression.thresholdBoost +
@@ -587,12 +628,15 @@ export class HybridFusionEngine {
 
     // 5. Custom 2s 32-band spectral fingerprint
     {
-      const effectiveThreshold = Math.min(
-        0.98,
-        TRIGGER_META.custom.baseThreshold +
-          preset.confidenceOffset * 0.4 +
-          (suppression.active ? 0.04 : 0) +
-          this.config.thresholdOffsets.custom * 0.35,
+      const effectiveThreshold = Math.max(
+        0.72,
+        Math.min(
+          0.98,
+          TRIGGER_META.custom.baseThreshold +
+            preset.confidenceOffset * 0.4 +
+            (suppression.active ? 0.04 : 0) +
+            this.config.thresholdOffsets.custom * 0.35,
+        ),
       );
       const customSnrMin = Math.max(10, minSnr);
       const customSnrPassed = dsp.effectiveSnrDb >= customSnrMin;

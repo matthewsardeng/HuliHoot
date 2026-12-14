@@ -92,6 +92,35 @@ function make48kKnockWav(filePath) {
   writeMonoWav16(filePath, pcm, sr);
 }
 
+function make48kTypingWav(filePath) {
+  const sr = 48000;
+  const pcm = new Float32Array(sr * 2.4);
+  let state = 707 >>> 0;
+  const rng = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < pcm.length; i++) pcm[i] = (rng() * 2 - 1) * 0.0004;
+  for (const hitSec of [0.3, 0.55, 0.8, 1.05, 1.32, 1.58]) {
+    const start = Math.floor(hitSec * sr);
+    const len = Math.floor(0.012 * sr);
+    for (let k = 0; k < len && start + k < pcm.length; k++) {
+      const dt = k / sr;
+      const env = Math.min(1, dt / 0.0003) * Math.exp(-dt * 520);
+      const n = rng() * 2 - 1;
+      pcm[start + k] +=
+        (0.58 * Math.sin(2 * Math.PI * 3400 * dt) +
+          0.45 * Math.sin(2 * Math.PI * 5100 * dt) +
+          0.35 * n) *
+        env *
+        0.55;
+    }
+  }
+  writeMonoWav16(filePath, pcm, sr);
+}
+
 function make48kDoorbellWav(filePath) {
   const sr = 48000;
   const pcm = new Float32Array(sr * 2.4);
@@ -424,7 +453,11 @@ try {
   const loadLine = await cdp.evalJson(`
     Array.from(document.querySelectorAll('p')).find(p => p.textContent.includes('yamnet.tflite'))?.textContent || ''
   `);
-  console.log(`[verify] Real Model Initialized: ${loadLine}`);
+  const workerLine = await cdp.evalJson(`
+    document.querySelector('[data-testid="worker-status"]')?.textContent || ''
+  `);
+  const workerActive = workerLine.includes('Web Worker (Off-Thread)');
+  console.log(`[verify] Real Model Initialized: ${loadLine} | ${workerLine}`);
 
   // 4. Trigger the 8-Case Real YAMNet Self-Test in the real browser
   await cdp.evalJson(`document.querySelector('[data-testid="run-selftest-btn"]').click()`);
@@ -575,8 +608,10 @@ try {
   // 7. Live Microphone Pipeline End-to-End (MicStreamManager + AudioWorklet + DspWindowTracker + Hard-Mute)
   const knockWav = join(tempProfile, 'live-knock-48k.wav');
   const ringWav = join(tempProfile, 'live-doorbell-48k.wav');
+  const typingWav = join(tempProfile, 'live-typing-48k.wav');
   make48kKnockWav(knockWav);
   make48kDoorbellWav(ringWav);
+  make48kTypingWav(typingWav);
 
   const liveKnock = await runLiveMicProbe({
     browserBin,
@@ -592,6 +627,13 @@ try {
     profileDir: join(tempProfile, 'mic-ring-profile'),
     waitMs: 3200,
   });
+  const liveTyping = await runLiveMicProbe({
+    browserBin,
+    previewUrl: PREVIEW_URL,
+    wavPath: typingWav,
+    profileDir: join(tempProfile, 'mic-typing-profile'),
+    waitMs: 3200,
+  });
 
   const liveKnockOk =
     liveKnock.armed &&
@@ -604,13 +646,25 @@ try {
     liveRing.errors.length === 0 &&
     liveRing.entries.includes('Doorbell & Ring') &&
     !liveRing.entries.includes('Alarm & Beep');
+  const liveTypingOk =
+    liveTyping.armed &&
+    liveTyping.disarmedCleanly &&
+    liveTyping.errors.length === 0 &&
+    liveTyping.entries.length === 0;
+
+  const avgLatencyMatch = report.latency.match(/([\d.]+)\s*ms/);
+  const avgLatencyMs = avgLatencyMatch ? Number(avgLatencyMatch[1]) : Number.POSITIVE_INFINITY;
+  const latencyBudgetOk = Number.isFinite(avgLatencyMs) && avgLatencyMs < 25;
 
   console.log('\n[verify] Privacy, Live Mic & PWA Checks:');
   console.log(`  External Network Requests: ${externalRequests.length} (expected 0)`);
   console.log(`  Local /models/ Requests:   ${modelRequests.length}`);
+  console.log(`  Web Worker Active:         ${workerActive}`);
+  console.log(`  Worker Avg Inference <25ms:${latencyBudgetOk} (${avgLatencyMs} ms)`);
   console.log(`  Audio File Probe (.wav):   ${fileProbeOk}`);
   console.log(`  Live Mic 48kHz Knock:      ${liveKnockOk} (entries=${JSON.stringify(liveKnock.entries)}, hardMute=${liveKnock.disarmedCleanly})`);
   console.log(`  Live Mic 48kHz Doorbell:   ${liveRingOk} (entries=${JSON.stringify(liveRing.entries)}, noFalseAlarm=${!liveRing.entries.includes('Alarm & Beep')})`);
+  console.log(`  Live Mic 48kHz Typing:     ${liveTypingOk} (entries=${JSON.stringify(liveTyping.entries)}, hardMute=${liveTyping.disarmedCleanly})`);
   console.log(`  Mobile 360px Overflow:     ${mobileOverflow} px`);
   console.log(`  Desktop 1280px Overflow:   ${desktopOverflow} px`);
   console.log(`  Service Worker Activated:  ${swActivated}`);
@@ -624,13 +678,17 @@ try {
   if (externalRequests.length > 0) console.error('External requests:', externalRequests);
   if (liveKnock.errors.length > 0) console.error('Live knock mic errors:', liveKnock.errors);
   if (liveRing.errors.length > 0) console.error('Live ring mic errors:', liveRing.errors);
+  if (liveTyping.errors.length > 0) console.error('Live typing mic errors:', liveTyping.errors);
 
   const allPassed = report.rows.length === 8 && report.rows.every((r) => r.passed);
   const ok =
     allPassed &&
+    workerActive &&
+    latencyBudgetOk &&
     fileProbeOk &&
     liveKnockOk &&
     liveRingOk &&
+    liveTypingOk &&
     externalRequests.length === 0 &&
     mobileOverflow <= 0 &&
     desktopOverflow <= 0 &&

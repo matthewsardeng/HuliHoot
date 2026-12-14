@@ -17,6 +17,8 @@ import {
   generateCustomMugClink,
   generateDoorKnock,
   generateFanNoise,
+  generateKeyboardTyping,
+  generateMouseClicks,
   generateSilence,
   mixPcm,
 } from '../syntheticFixtures';
@@ -246,5 +248,62 @@ describe('dspEngine', () => {
     // If bands 0,1,2 were triple-counted, bandSnrDb would equal ~50 dB; deduplicated it must be ~1/3.
     const bin2Excess = frame.bandDb[0] - base.bandFloorDb[0];
     expect(frame.bandSnrDb).toBeLessThan(bin2Excess * 0.65);
+  });
+
+  it('scores positive lowMidDominanceDb (>= 4 dB) for wooden knocks and rejects typing/mouse clicks at 16 kHz and 48 kHz', () => {
+    for (const sr of [YAMNET_SAMPLE_RATE, 48000]) {
+      const base = createDefaultBaseline(-68);
+      const knockFrames = analyzeClipDspFrames(generateDoorKnock(1.4, 0.8, sr), sr, base, 1000);
+      const loudestKnock = knockFrames.reduce((a, b) =>
+        b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+      );
+      expect(loudestKnock.lowMidDominanceDb).toBeGreaterThanOrEqual(4);
+
+      const typingFrames = analyzeClipDspFrames(
+        generateKeyboardTyping(1.4, 0.55, sr),
+        sr,
+        base,
+        2000,
+      );
+      const loudestTyping = typingFrames.reduce((a, b) =>
+        b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+      );
+      expect(loudestTyping.lowMidDominanceDb).toBeLessThan(0);
+
+      const clickFrames = analyzeClipDspFrames(generateMouseClicks(1.2, 0.5, sr), sr, base, 3000);
+      const loudestClick = clickFrames.reduce((a, b) =>
+        b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+      );
+      expect(loudestClick.lowMidDominanceDb).toBeLessThan(0);
+
+      // On top of calibrated steady fan hum, high-frequency typing still stays below 4 dB
+      const fanCal = generateFanNoise(2.2, 0.06, sr);
+      const fanBase = computeRoomBaseline(analyzeClipDspFrames(fanCal, sr, base, 0), 2200, 2200);
+      const fanPlusClick = mixPcm(
+        generateFanNoise(1.2, 0.06, sr),
+        generateMouseClicks(1.2, 0.45, sr),
+      );
+      const fanClickFrames = analyzeClipDspFrames(fanPlusClick, sr, fanBase, 4000);
+      const peakFanClick = fanClickFrames.reduce((a, b) =>
+        b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+      );
+      expect(peakFanClick.lowMidDominanceDb).toBeLessThan(4);
+    }
+  });
+
+  it('DspWindowTracker carries peak SNR frame lowMidDominanceDb without cross-frame leakage', () => {
+    const base = createDefaultBaseline(-68);
+    const tracker = new DspWindowTracker(975);
+    const clickFrames = analyzeClipDspFrames(generateMouseClicks(1.0, 0.6, 48000), 48000, base, 1000);
+    const loudestClick = clickFrames.reduce((a, b) =>
+      b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+    );
+    const quietFrame = analyzePcmFrame(generateSilence(0.03, 48000).subarray(0, DSP_FFT_SIZE), 48000, base, 1200);
+
+    tracker.push(loudestClick, 0);
+    tracker.push(quietFrame, 0);
+
+    const summary = tracker.summarize(1250, quietFrame);
+    expect(summary.dsp.lowMidDominanceDb).toBeLessThan(0);
   });
 });
