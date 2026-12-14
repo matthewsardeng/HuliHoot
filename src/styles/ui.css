@@ -404,6 +404,32 @@
   padding-block: 2px;
 }
 
+@media (max-width: 560px) {
+  .hoot-profile-rail-single {
+    gap: 4px;
+  }
+
+  .hoot-profile-rail-single > div {
+    flex: 1 1 auto;
+    display: inline-flex;
+    min-width: 0;
+  }
+
+  .hoot-profile-rail-single .hoot-chip {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 44px;
+    min-height: var(--touch-target);
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: 0.75rem;
+  }
+
+  .hoot-profile-rail-single .hoot-profile-chip-icon {
+    display: none;
+  }
+}
+
 .hoot-chip {
   display: inline-flex;
   align-items: center;

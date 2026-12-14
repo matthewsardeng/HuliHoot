@@ -332,9 +332,11 @@ function sanitizeProfiles(raw: unknown): HootProfile[] {
     if (!item || typeof item !== 'object') continue;
     const p = item as Partial<HootProfile>;
     if (typeof p.id !== 'string' || !p.id || typeof p.name !== 'string' || !p.name) continue;
+    const builtInDefault = DEFAULT_PROFILES.find((d) => d.id === p.id);
+    const resolvedName = p.builtIn && builtInDefault ? builtInDefault.name : p.name;
     valid.push({
       id: p.id,
-      name: p.name,
+      name: resolvedName,
       icon: typeof p.icon === 'string' ? p.icon : 'spark',
       ...(p.builtIn ? { builtIn: true } : {}),
       presetId: isEnvironmentPresetId(p.presetId) ? p.presetId : 'quiet',
