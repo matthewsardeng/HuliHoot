@@ -712,8 +712,7 @@ describe('LiveHootAdapter', () => {
 
     // Listener with muteLocalWhileRelaying=true publishes encrypted packet but skips local vibration
     adapter.actions.triggerSimulatedAlert('knock');
-    await new Promise((r) => setTimeout(r, 40));
-    expect(sentPackets).toHaveLength(1);
+    await vi.waitFor(() => expect(sentPackets).toHaveLength(1), { timeout: 2000 });
     expect(vibrateMock).not.toHaveBeenCalled();
     expect(broadcastHandler).not.toBeNull();
 
