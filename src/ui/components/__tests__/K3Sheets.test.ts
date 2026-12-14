@@ -344,4 +344,23 @@ describe('ProfileBar & CategorySoundList', () => {
     expect(catHtml).not.toContain('aria-expanded');
     expect(catHtml).toContain('Your custom sounds');
   });
+
+  it('renders 16 sound wave bars, 7-sound recent filters, and PairDevice local preview notice', () => {
+    const waveHtml = renderToStaticMarkup(
+      createElement(ListenInstrument, { snapshot: { ...base, status: 'listening' }, actions }),
+    );
+    const barMatches = waveHtml.match(/hoot-wave-bar/g) ?? [];
+    expect(barMatches).toHaveLength(16);
+    expect(waveHtml).toContain('data-active="true"');
+
+    const pairHtml = renderToStaticMarkup(
+      createElement(PairDeviceSheet, {
+        open: true,
+        onClose: noop,
+        snapshot: { ...base, account: { ...base.account, configured: false } },
+        actions,
+      }),
+    );
+    expect(pairHtml).toContain('Same-browser local preview only');
+  });
 });

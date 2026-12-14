@@ -1,24 +1,40 @@
 import { useMemo, useState } from 'react';
 import {
-  SOUND_CATEGORIES,
-  getCategoryForTrigger,
+  BUILT_IN_TRIGGER_IDS,
+  SOUND_DEFINITIONS,
+  isCustomTriggerId,
   isEmergencyTrigger,
+  type BuiltInTriggerId,
   type HootActions,
   type HootSnapshot,
-  type SoundCategoryId,
 } from '../../contracts';
 import { formatTime, getIconForTrigger, triggerLabel } from '../copy';
 import { HootIcon } from '../icons/HootIcon';
 
 const VISIBLE_COUNT = 5;
 
-const FILTER_CATEGORIES: readonly { id: 'all' | SoundCategoryId; label: string }[] = [
+type AlertFilterId = 'all' | BuiltInTriggerId | 'custom';
+
+const FILTER_SOUNDS: readonly { id: AlertFilterId; label: string }[] = [
   { id: 'all', label: 'All' },
-  ...SOUND_CATEGORIES.filter((c) => c.id !== 'library').map((c) => ({
-    id: c.id,
-    label: c.shortLabel,
+  ...BUILT_IN_TRIGGER_IDS.map((id) => ({
+    id,
+    label: SOUND_DEFINITIONS[id].shortLabel,
   })),
+  { id: 'custom', label: 'Custom' },
 ];
+
+const LEGACY_EMERGENCY_IDS = new Set(['smoke_fire', 'ambulance', 'police', 'fire_truck', 'siren']);
+const LEGACY_BEEP_IDS = new Set(['microwave', 'alarm_clock']);
+
+function matchesSoundFilter(triggerId: string, filter: AlertFilterId): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'custom') return isCustomTriggerId(triggerId);
+  if (triggerId === filter) return true;
+  if (filter === 'emergency_siren' && LEGACY_EMERGENCY_IDS.has(triggerId)) return true;
+  if (filter === 'alarm_beep' && LEGACY_BEEP_IDS.has(triggerId)) return true;
+  return false;
+}
 
 interface RecentAlertsProps {
   snapshot: HootSnapshot;
@@ -27,16 +43,15 @@ interface RecentAlertsProps {
 
 export function RecentAlerts({ snapshot, actions }: RecentAlertsProps) {
   const [expanded, setExpanded] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState<'all' | SoundCategoryId>('all');
+  const [soundFilter, setSoundFilter] = useState<AlertFilterId>('all');
   const [query, setQuery] = useState('');
   const alerts = snapshot.recentAlerts;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return alerts.filter((alert) => {
-      if (categoryFilter !== 'all') {
-        const cat = alert.categoryId ?? getCategoryForTrigger(alert.triggerId);
-        if (cat !== categoryFilter) return false;
+      if (!matchesSoundFilter(alert.triggerId, soundFilter)) {
+        return false;
       }
       if (q) {
         const label = triggerLabel(
@@ -50,7 +65,7 @@ export function RecentAlerts({ snapshot, actions }: RecentAlertsProps) {
       }
       return true;
     });
-  }, [alerts, categoryFilter, query, snapshot.customFingerprints]);
+  }, [alerts, soundFilter, query, snapshot.customFingerprints]);
 
   const shown = expanded ? filtered : filtered.slice(0, VISIBLE_COUNT);
   const hiddenCount = filtered.length - VISIBLE_COUNT;
@@ -78,17 +93,17 @@ export function RecentAlerts({ snapshot, actions }: RecentAlertsProps) {
           <p className="hoot-muted hoot-small m-0">Nothing yet. Alerts will show up here.</p>
         ) : (
           <>
-            <div className="hoot-profile-rail" role="group" aria-label="Filter recent alerts by category">
-              {FILTER_CATEGORIES.map((cat) => (
+            <div className="hoot-profile-rail" role="group" aria-label="Filter recent alerts by sound">
+              {FILTER_SOUNDS.map((sound) => (
                 <button
-                  key={cat.id}
+                  key={sound.id}
                   type="button"
                   className="hoot-chip"
                   style={{ minHeight: 44, paddingInline: 12, fontSize: 'var(--text-xs)' }}
-                  aria-pressed={categoryFilter === cat.id}
-                  onClick={() => setCategoryFilter(cat.id)}
+                  aria-pressed={soundFilter === sound.id}
+                  onClick={() => setSoundFilter(sound.id)}
                 >
-                  {cat.label}
+                  {sound.label}
                 </button>
               ))}
             </div>

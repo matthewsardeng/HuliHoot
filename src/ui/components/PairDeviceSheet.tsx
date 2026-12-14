@@ -156,6 +156,17 @@ export function PairDeviceSheet({
       title="Pair device"
       description="Relay alerts between your phone and computer with end-to-end encryption. Audio is never sent."
     >
+      {/* Cloud relay availability notice when Supabase is not configured */}
+      {!account.configured || relay.status === 'local_only' ? (
+        <div className="hoot-callout hoot-callout-notice" role="status">
+          <p className="m-0 font-semibold">Same-browser local preview only</p>
+          <p className="hoot-muted hoot-small m-0 mt-1">
+            Cross-device Phone to PC pairing requires Supabase cloud relay keys on this deployment.
+            Right now, pairing codes only connect tabs in the same browser on this device.
+          </p>
+        </div>
+      ) : null}
+
       {/* Device Role */}
       <section className="hoot-sheet-section" aria-labelledby="hoot-role-title">
         <h3 id="hoot-role-title" className="hoot-section-title">
@@ -366,7 +377,7 @@ export function PairDeviceSheet({
         <button
           type="button"
           className="hoot-btn hoot-btn-block"
-          onClick={() => actions.triggerSimulatedAlert('knock')}
+          onClick={() => actions.triggerSimulatedAlert('doorbell')}
         >
           <HootIcon name="play" size={18} style={{ color: 'var(--hoot-accent)' }} />
           Send test alert

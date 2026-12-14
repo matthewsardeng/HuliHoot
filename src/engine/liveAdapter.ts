@@ -175,18 +175,52 @@ function mapMicError(err: MicError | null): MicErrorState | null {
   };
 }
 
+const WAVE_BAR_COUNT = 16;
+const WAVE_ENVELOPE: readonly number[] = [
+  0.42, 0.56, 0.72, 0.85, 0.94, 0.98, 1.0, 1.0,
+  1.0, 1.0, 0.98, 0.94, 0.85, 0.72, 0.56, 0.42,
+];
+
+function computeWaveBands(state: SoundMonitorState, levelNormalized: number): readonly number[] {
+  const dsp = state.liveDsp;
+  if (!dsp) {
+    return Array.from({ length: WAVE_BAR_COUNT }, () => 0);
+  }
+  const bands = dsp.bandDb;
+  const floor = state.baseline.bandFloorDb;
+  const hasBands = bands && bands.length >= WAVE_BAR_COUNT * 2 && floor && floor.length >= WAVE_BAR_COUNT * 2;
+  const out: number[] = new Array(WAVE_BAR_COUNT);
+  for (let i = 0; i < WAVE_BAR_COUNT; i += 1) {
+    let energy = levelNormalized;
+    if (hasBands) {
+      // Mirror lower-mid-to-high spectrum symmetrically from center outward for a balanced voice/room wave
+      const distFromCenter = Math.abs(i - (WAVE_BAR_COUNT - 1) / 2);
+      const pairIdx = Math.min(WAVE_BAR_COUNT - 1, Math.floor(distFromCenter * 2));
+      const b0 = bands[pairIdx * 2] - floor[pairIdx * 2];
+      const b1 = bands[pairIdx * 2 + 1] - floor[pairIdx * 2 + 1];
+      const excessDb = Math.max(0, (b0 + b1) * 0.5);
+      const bandNorm = Math.min(1, excessDb / 30);
+      energy = Math.min(1, bandNorm * 0.72 + levelNormalized * 0.45);
+    }
+    out[i] = Math.max(0, Math.min(1, Number((energy * WAVE_ENVELOPE[i]).toFixed(3))));
+  }
+  return out;
+}
+
 function mapTelemetry(state: SoundMonitorState): TelemetrySnapshot {
   const rmsDb = state.liveDsp ? state.liveDsp.rmsDb : state.baseline.floorRmsDb;
   const snrDb = state.liveDsp ? state.liveDsp.effectiveSnrDb : 0;
   const levelNormalized = state.liveDsp
     ? Math.max(0, Math.min(1, (rmsDb + 80) / 65))
     : 0;
+  const waveBands = computeWaveBands(state, levelNormalized);
 
   return {
     rmsDb,
     floorRmsDb: state.baseline.floorRmsDb,
     snrDb,
     levelNormalized,
+    waveBands,
     isClipping: state.liveDsp?.isClipping ?? false,
     latencyMs: state.liveYamnet?.latencyMs ?? 0,
     workerActive: state.workerActive,
@@ -293,6 +327,14 @@ export class LiveHootAdapter implements HootController {
     this.rebuildAndEmitImmediate();
   };
 
+  private readonly handleSwMessage = (event: MessageEvent): void => {
+    if (this.disposed) return;
+    const data = event?.data as { type?: string } | null | undefined;
+    if (data?.type === 'HOOT_STOP_LISTENING') {
+      this.actions.disarm();
+    }
+  };
+
   constructor(options: LiveHootAdapterOptions = {}) {
     this.win =
       options.windowTarget !== undefined
@@ -393,6 +435,11 @@ export class LiveHootAdapter implements HootController {
         prevMonitorState.status === 'teaching';
       if (isListeningNow !== wasListening) {
         this.relay.setListening(isListeningNow);
+        if (isListeningNow) {
+          void this.dispatcher.showListeningNotification();
+        } else {
+          void this.dispatcher.clearListeningNotification();
+        }
       }
 
       const discreteChange =
@@ -419,6 +466,10 @@ export class LiveHootAdapter implements HootController {
     if (this.win) {
       this.win.addEventListener('online', this.handleOnline);
       this.win.addEventListener('offline', this.handleOffline);
+    }
+
+    if (typeof this.nav?.serviceWorker?.addEventListener === 'function') {
+      this.nav.serviceWorker.addEventListener('message', this.handleSwMessage);
     }
 
     this.hydrationPromise = this.hydrate();
@@ -453,12 +504,16 @@ export class LiveHootAdapter implements HootController {
     arm: async () => {
       if (this.disposed) return;
       await this.monitor.arm();
-      if (
-        !this.disposed &&
-        this.monitor.getState().status !== 'error' &&
-        this.dispatcher.getNotificationPermission() === 'default'
-      ) {
-        void this.dispatcher.requestNotificationPermission();
+      if (!this.disposed && this.monitor.getState().status !== 'error') {
+        if (this.dispatcher.getNotificationPermission() === 'default') {
+          void this.dispatcher.requestNotificationPermission().then((perm) => {
+            if (!this.disposed && perm === 'granted' && this.monitor.getState().status === 'listening') {
+              void this.dispatcher.showListeningNotification();
+            }
+          });
+        } else if (this.dispatcher.getNotificationPermission() === 'granted') {
+          void this.dispatcher.showListeningNotification();
+        }
       }
     },
 
@@ -467,6 +522,7 @@ export class LiveHootAdapter implements HootController {
       this.standbyActive = false;
       this.wakeLockActive = false;
       void this.dispatcher.setWakeLockDesired(false);
+      void this.dispatcher.clearListeningNotification();
       void this.monitor.disarm();
       this.rebuildAndEmitImmediate();
     },
@@ -1167,6 +1223,10 @@ export class LiveHootAdapter implements HootController {
     if (this.win) {
       this.win.removeEventListener('online', this.handleOnline);
       this.win.removeEventListener('offline', this.handleOffline);
+    }
+
+    if (typeof this.nav?.serviceWorker?.removeEventListener === 'function') {
+      this.nav.serviceWorker.removeEventListener('message', this.handleSwMessage);
     }
 
     if (

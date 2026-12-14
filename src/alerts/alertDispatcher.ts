@@ -246,10 +246,18 @@ export class WakeLockManager {
   }
 }
 
+export const LISTENING_NOTIFICATION_TAG = 'hoot-listening';
+
+export interface NotificationActionOption {
+  action: string;
+  title: string;
+}
+
 export type ExtendedNotificationOptions = NotificationOptions & {
   renotify?: boolean;
   vibrate?: number[];
   timestamp?: number;
+  actions?: NotificationActionOption[];
 };
 
 export interface AlertEnvironment {
@@ -260,6 +268,7 @@ export interface AlertEnvironment {
     title: string,
     options: ExtendedNotificationOptions,
   ) => Promise<void>) | null;
+  closeServiceWorkerNotifications?: ((tag: string) => Promise<void>) | null;
   focusWindow?: (() => void) | null;
   createAudioContext?: (() => AudioContext) | null;
   prefersReducedMotion?: (() => boolean) | null;
@@ -351,6 +360,24 @@ function resolveDefaultSwNotifier(): ((
   };
 }
 
+function resolveDefaultSwCloser(): ((tag: string) => Promise<void>) | null {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  return async (tag: string) => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration || typeof registration.getNotifications !== 'function') {
+      return;
+    }
+    const existing = await registration.getNotifications({ tag });
+    for (const notif of existing) {
+      try {
+        notif.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  };
+}
+
 export class AlertDispatcher {
   private readonly doc: Document | null;
   private readonly vibrateFn: ((pattern: number | number[]) => boolean) | null;
@@ -359,6 +386,7 @@ export class AlertDispatcher {
     title: string,
     options: ExtendedNotificationOptions,
   ) => Promise<void>) | null;
+  private readonly swCloser: ((tag: string) => Promise<void>) | null;
   private readonly focusWindow: (() => void) | null;
   private readonly createAudioContext: (() => AudioContext) | null;
   private readonly prefersReducedMotion: () => boolean;
@@ -405,6 +433,10 @@ export class AlertDispatcher {
       env.showServiceWorkerNotification !== undefined
         ? env.showServiceWorkerNotification
         : resolveDefaultSwNotifier();
+    this.swCloser =
+      env.closeServiceWorkerNotifications !== undefined
+        ? env.closeServiceWorkerNotifications
+        : resolveDefaultSwCloser();
     this.focusWindow =
       env.focusWindow !== undefined
         ? env.focusWindow
@@ -531,10 +563,54 @@ export class AlertDispatcher {
     }
   }
 
+  /**
+   * Shows a silent, sticky Service Worker notification while HuliHoot is actively
+   * listening so mobile users remember the mic is on and can stop it from the shade.
+   */
+  async showListeningNotification(): Promise<boolean> {
+    if (this.disposed || this.getNotificationPermission() !== 'granted' || !this.swNotifier) {
+      return false;
+    }
+    const baseOptions: ExtendedNotificationOptions = {
+      body: 'Watching the room — tap to return',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/badge-96.png',
+      tag: LISTENING_NOTIFICATION_TAG,
+      silent: true,
+      requireInteraction: true,
+      renotify: false,
+    };
+    try {
+      await this.swNotifier('HuliHoot is listening', {
+        ...baseOptions,
+        actions: [{ action: 'stop-listening', title: 'Stop listening' }],
+      });
+      return true;
+    } catch {
+      // Retry without actions if a browser rejects notification actions
+      try {
+        await this.swNotifier('HuliHoot is listening', baseOptions);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  async clearListeningNotification(): Promise<void> {
+    if (!this.swCloser) return;
+    try {
+      await this.swCloser(LISTENING_NOTIFICATION_TAG);
+    } catch {
+      // Ignore close failures
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.dismiss();
+    void this.clearListeningNotification();
     this.wakeLockManager.dispose();
 
     if (this.audioCtx) {
@@ -568,17 +644,19 @@ export class AlertDispatcher {
       return false;
     }
 
-    const title = event.remote && event.sourceDeviceName
-      ? `HuliHoot (${event.sourceDeviceName}) — ${event.label}`
-      : `HuliHoot — ${event.label}`;
-    const body = event.explanation || event.matchedLabel || 'Sound detected nearby.';
+    const isEmergency = isEmergencyTrigger(event.triggerId);
+    const title = isEmergency ? 'Urgent Hoot!' : 'Hoot Detected!';
+    const body =
+      event.remote && event.sourceDeviceName
+        ? `${event.label} · ${event.sourceDeviceName}`
+        : event.label;
     const notifOptions: ExtendedNotificationOptions = {
       body,
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
       tag: delivery.osNotificationStack ? `hoot-${event.id}` : 'hoot-latest',
       silent: !delivery.osNotificationSound,
-      requireInteraction: isEmergencyTrigger(event.triggerId),
+      requireInteraction: isEmergency,
       timestamp: event.timestampMs,
       ...(delivery.osNotificationStack ? {} : { renotify: true }),
     };

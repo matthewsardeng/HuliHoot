@@ -16,7 +16,15 @@ declare global {
 
 const DISMISS_KEY = 'hoot.installDismissed';
 
-type InstallMode = { kind: 'hidden' } | { kind: 'native'; event: BeforeInstallPromptEvent } | { kind: 'ios' };
+type InstallMode =
+  | { kind: 'hidden' }
+  | { kind: 'native'; event: BeforeInstallPromptEvent }
+  | { kind: 'ios' }
+  | { kind: 'android-guide' };
+
+function isAndroidBrowser(): boolean {
+  return /Android/i.test(window.navigator.userAgent);
+}
 
 function readDismissed(): boolean {
   try {
@@ -44,7 +52,11 @@ export function InstallPrompt() {
 
   useEffect(() => {
     if (isStandalone() || readDismissed()) return;
-    if (isIosSafari()) setMode({ kind: 'ios' });
+    if (isIosSafari()) {
+      setMode({ kind: 'ios' });
+    } else if (isAndroidBrowser()) {
+      setMode({ kind: 'android-guide' });
+    }
 
     const onPrompt = (event: BeforeInstallPromptEvent) => {
       event.preventDefault();
@@ -96,6 +108,11 @@ export function InstallPrompt() {
           {mode.kind === 'ios' ? (
             <p className="hoot-small m-0 mt-2">
               To install on iPhone or iPad, tap Share, then Add to Home Screen.
+            </p>
+          ) : null}
+          {mode.kind === 'android-guide' || mode.kind === 'native' ? (
+            <p className="hoot-small m-0 mt-2">
+              On Android, install from Chrome (Install app) so HuliHoot gets its own owl icon and notification badge with no browser logo.
             </p>
           ) : null}
         </div>
