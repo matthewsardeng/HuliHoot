@@ -33,6 +33,30 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function openDiagnosticsBench(client, timeoutMs = 10_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const opened = await client.evalJson(`(() => {
+      const details = document.querySelector('details.hoot-disclosure');
+      if (details) {
+        if (!details.open) {
+          const summary = details.querySelector('summary');
+          if (summary) summary.click();
+        }
+        return Boolean(details.open);
+      }
+      const tuningBtn = document.querySelector('button[aria-label="Room tuning"]');
+      if (tuningBtn) {
+        tuningBtn.click();
+      }
+      return false;
+    })()`);
+    if (opened) return;
+    await sleep(150);
+  }
+  throw new Error('Timed out opening Diagnostics inside Room tuning');
+}
+
 function writeMonoWav16(filePath, samples, sampleRate) {
   const numSamples = samples.length;
   const buf = Buffer.alloc(44 + numSamples * 2);
@@ -206,6 +230,7 @@ async function runLiveMicProbe({ browserBin, previewUrl, wavPath, profileDir, wa
     });
 
     await client.send('Page.navigate', { url: previewUrl });
+    await openDiagnosticsBench(client);
     const start = Date.now();
     while (Date.now() - start < 20_000) {
       const text = await client.evalJson(`document.body?.innerText || ''`);
@@ -429,8 +454,9 @@ try {
     pageExceptions.push(params.exceptionDetails?.exception?.description || 'Unknown exception');
   });
 
-  // 3. Open Hoot Model Bench
+  // 3. Open Hoot UI and expand Diagnostics -> ModelBench
   await cdp.send('Page.navigate', { url: PREVIEW_URL });
+  await openDiagnosticsBench(cdp);
 
   // Wait for real MediaPipe YAMNet WASM model to finish loading
   const modelStart = Date.now();
@@ -574,6 +600,7 @@ try {
       uploadThroughput: 0,
     });
     await cdp.send('Page.reload', { ignoreCache: false });
+    await openDiagnosticsBench(cdp);
     const offStart = Date.now();
     while (Date.now() - offStart < 20_000) {
       const text = await cdp.evalJson(`document.body?.innerText || ''`);
