@@ -20,6 +20,7 @@ import {
 import { analyzeClipDspFrames } from '../selfTestRunner';
 import {
   BUILT_IN_TRIGGER_IDS,
+  createDefaultEnabledTriggers,
   EXTRA_YAMNET_LIBRARY,
   migrateLegacyOffsetMap,
   migrateLegacyTriggerMap,
@@ -28,7 +29,6 @@ import {
   generateChairThump,
   generateCustomMugClink,
   generateDeskBump,
-  generateDoorKnock,
   generateKeyboardTyping,
   generateMouseClicks,
   generateSpeechPlosives,
@@ -70,14 +70,29 @@ function makeYamnet(scores: Record<string, number>, timestampMs = 10_000): Yamne
 describe('HybridFusionEngine (v2)', () => {
   const baseline = createDefaultBaseline(-60);
 
-  it('exposes 23 verified built-in triggers and 14 curated extra library sounds', () => {
-    expect(BUILT_IN_TRIGGER_IDS).toHaveLength(23);
-    expect(EXTRA_YAMNET_LIBRARY).toHaveLength(14);
+  it('exposes 7 curated core triggers (4 on, 3 off) and 23 extra library sounds', () => {
+    expect(BUILT_IN_TRIGGER_IDS).toEqual([
+      'emergency_siren',
+      'doorbell',
+      'alarm_beep',
+      'clap_snap',
+      'phone_ring',
+      'buzzer',
+      'knock',
+    ]);
+    const defaults = createDefaultEnabledTriggers();
+    expect(BUILT_IN_TRIGGER_IDS.filter((id) => defaults[id])).toEqual([
+      'emergency_siren',
+      'doorbell',
+      'alarm_beep',
+      'clap_snap',
+    ]);
+    expect(EXTRA_YAMNET_LIBRARY).toHaveLength(23);
     expect(CROSS_TRIGGER_REFRACTORY_MS).toBe(400);
   });
 
-  it('NEVER fires Door Knock from blind DSP double-pulse when YAMNet Knock is 0', () => {
-    const engine = new HybridFusionEngine();
+  it('NEVER fires Door Knock from blind DSP double-pulse when YAMNet hears no knock or thud', () => {
+    const engine = new HybridFusionEngine({ enabledTriggers: { knock: true } });
     const silentYamnet = makeYamnet({ Silence: 0.9 }, 10_000);
 
     const first = engine.evaluate({
@@ -93,16 +108,17 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 10_300,
       dsp: makeDsp({ timestampMs: 10_300, crestFactorDb: 12.2, tonalityDb: 6, effectiveSnrDb: 20 }),
       baseline,
-      yamnet: makeYamnet({ Silence: 0.7, 'Thump, thud': 0.85, Wood: 0.8, Tap: 0.9, Slam: 0.75 }, 10_300),
+      yamnet: makeYamnet({ Silence: 0.7, Wood: 0.8, Tap: 0.9, Door: 0.85 }, 10_300),
       dspDoublePulseDetected: true,
     });
     expect(second.alert).toBeNull();
     expect(second.evaluations.knock.passed).toBe(false);
   });
 
-  it('NEVER triggers Door Knock on desk bumps, chair thumps, speech plosives, keyboard typing, or mouse clicks', () => {
+  it('NEVER alerts on desk bumps, chair thumps, speech plosives, keyboard typing, or mouse clicks with default sounds', () => {
     const quietBase = createDefaultBaseline(-68);
     const engine = new HybridFusionEngine();
+    const knockOn = new HybridFusionEngine({ enabledTriggers: { knock: true } });
 
     const negativeCases = [
       {
@@ -148,80 +164,96 @@ describe('HybridFusionEngine (v2)', () => {
         dspDoublePulseDetected: dspPulse,
       });
       expect(res.alert, `Unexpected alert for ${tc.name}`).toBeNull();
+
+      if (['speech-plosives', 'keyboard-typing', 'mouse-clicks'].includes(tc.name)) {
+        knockOn.resetState();
+        const withKnock = knockOn.evaluate({
+          nowMs: 11_000,
+          dsp: peakFrame,
+          baseline: quietBase,
+          yamnet: tc.yamnet,
+          dspDoublePulseDetected: dspPulse,
+        });
+        expect(withKnock.alert, `Knock fired for ${tc.name}`).toBeNull();
+      }
     }
   });
 
-  it('triggers Door Knock on real YAMNet Knock + corroborated double-pulse OR strong YAMNet Knock', () => {
+  it('triggers Door Knock on a corroborated YAMNet knock or a strong one, only when turned on', () => {
     const quietBase = createDefaultBaseline(-68);
-    const engine = new HybridFusionEngine();
+    const knockDsp = makeDsp({
+      timestampMs: 21_000,
+      crestFactorDb: 12,
+      lowMidDominanceDb: 6,
+      rmsSnrDb: 18,
+      effectiveSnrDb: 20,
+      tonalityDb: 8,
+    });
 
-    const knockFrames = analyzeClipDspFrames(
-      generateDoorKnock(1.6, 0.82, 48000),
-      48000,
-      quietBase,
-      20_000,
-    );
-    let knockPulse = false;
-    for (const f of knockFrames) {
-      if (engine.recordDspImpulse(f)) knockPulse = true;
-    }
-    expect(knockPulse).toBe(true);
-    const peakKnock = knockFrames.reduce((a, b) => (b.effectiveSnrDb > a.effectiveSnrDb ? b : a));
+    const offByDefault = new HybridFusionEngine();
+    expect(
+      offByDefault.evaluate({
+        nowMs: 21_000,
+        dsp: knockDsp,
+        baseline: quietBase,
+        yamnet: makeYamnet({ Knock: 0.9 }, 21_000),
+        dspDoublePulseDetected: true,
+      }).alert,
+    ).toBeNull();
 
-    // Moderate Knock (0.50 >= 0.48) WITHOUT double-pulse waits for corroboration
+    const engine = new HybridFusionEngine({ enabledTriggers: { knock: true } });
+
     const uncorroborated = engine.evaluate({
       nowMs: 21_000,
-      dsp: peakKnock,
+      dsp: knockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.5 }, 21_000),
+      yamnet: makeYamnet({ Knock: 0.66 }, 21_000),
       dspDoublePulseDetected: false,
     });
     expect(uncorroborated.alert).toBeNull();
 
-    // Moderate Knock (0.50 >= 0.48) WITH double-pulse fires knock
     const corroborated = engine.evaluate({
       nowMs: 21_200,
-      dsp: peakKnock,
+      dsp: knockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.5 }, 21_200),
+      yamnet: makeYamnet({ Knock: 0.66 }, 21_200),
       dspDoublePulseDetected: true,
     });
     expect(corroborated.alert?.triggerId).toBe('knock');
     expect(corroborated.alert?.categoryId).toBe('doors');
 
-    // Strong Knock (0.65 >= 0.48 + 0.14 = 0.62) fires even on single-hit without double-pulse
-    const engine2 = new HybridFusionEngine();
+    const engine2 = new HybridFusionEngine({ enabledTriggers: { knock: true } });
     const strongSingle = engine2.evaluate({
       nowMs: 25_000,
-      dsp: peakKnock,
+      dsp: knockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.65 }, 25_000),
+      yamnet: makeYamnet({ 'Thump, thud': 0.8 }, 25_000),
       dspDoublePulseDetected: false,
     });
     expect(strongSingle.alert?.triggerId).toBe('knock');
 
-    // Door boost (+0.22 * Door) ONLY applies when Knock >= 0.24
-    const engine3 = new HybridFusionEngine();
-    const doorOnly = engine3.evaluate({
+    const engine3 = new HybridFusionEngine({ enabledTriggers: { knock: true } });
+    const weakTransient = engine3.evaluate({
       nowMs: 30_000,
-      dsp: peakKnock,
+      dsp: { ...knockDsp, crestFactorDb: 8 },
       baseline: quietBase,
-      yamnet: makeYamnet({ Door: 0.95, Knock: 0.1 }, 30_000),
+      yamnet: makeYamnet({ Knock: 0.9 }, 30_000),
       dspDoublePulseDetected: true,
     });
-    expect(doorOnly.alert).toBeNull();
+    expect(weakTransient.alert).toBeNull();
+    expect(weakTransient.evaluations.knock.reason).toContain('non-impulsive');
 
-    const knockWithDoor = engine3.evaluate({
+    const quietKnock = engine3.evaluate({
       nowMs: 30_500,
-      dsp: peakKnock,
+      dsp: { ...knockDsp, rmsSnrDb: 12 },
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.36, Door: 0.7 }, 30_500), // 0.36 + 0.22*0.7 = 0.514 >= 0.48
+      yamnet: makeYamnet({ Knock: 0.9 }, 30_500),
       dspDoublePulseDetected: true,
     });
-    expect(knockWithDoor.alert?.triggerId).toBe('knock');
+    expect(quietKnock.alert).toBeNull();
   });
 
-  it('requires 2 consecutive frames for moderate smoke_fire / alarm_beep scores, or 1 strong frame', () => {
+  it('requires 2 consecutive frames for moderate emergency / alarm_beep scores, or 1 strong frame', () => {
     const engine = new HybridFusionEngine();
     const dsp = makeDsp({ tonalityDb: 16, effectiveSnrDb: 20 });
 
@@ -229,7 +261,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 10_000,
       dsp,
       baseline,
-      yamnet: makeYamnet({ 'Beep, bleep': 0.42 }, 10_000),
+      yamnet: makeYamnet({ 'Beep, bleep': 0.52 }, 10_000),
     });
     expect(f1.alert).toBeNull();
     expect(f1.evaluations.alarm_beep.reason).toContain('1/2');
@@ -238,7 +270,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 10_400,
       dsp,
       baseline,
-      yamnet: makeYamnet({ 'Beep, bleep': 0.43 }, 10_400),
+      yamnet: makeYamnet({ 'Beep, bleep': 0.53 }, 10_400),
     });
     expect(f2.alert?.triggerId).toBe('alarm_beep');
     expect(f2.alert?.categoryId).toBe('alarms');
@@ -249,50 +281,110 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 10_000,
       dsp,
       baseline,
-      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.72 }, 10_000),
+      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.8 }, 10_000),
     });
-    expect(high.alert?.triggerId).toBe('smoke_fire');
+    expect(high.alert?.triggerId).toBe('emergency_siren');
     expect(high.alert?.categoryId).toBe('emergency');
   });
 
-  it('yields general siren to specific ambulance/police/fire_truck when >= 0.25', () => {
+  it('folds smoke alarms and every siren into one emergency trigger', () => {
+    for (const label of ['Ambulance (siren)', 'Police car (siren)', 'Civil defense siren', 'Fire alarm']) {
+      const engine = new HybridFusionEngine();
+      const res = engine.evaluate({
+        nowMs: 10_000,
+        dsp: makeDsp({ tonalityDb: 16, effectiveSnrDb: 22 }),
+        baseline,
+        yamnet: makeYamnet({ [label]: 0.82 }, 10_000),
+      });
+      expect(res.alert?.triggerId, label).toBe('emergency_siren');
+    }
+  });
+
+  it('scores the best matching label only, without adding a second label on top', () => {
     const engine = new HybridFusionEngine();
     const dsp = makeDsp({ tonalityDb: 16, effectiveSnrDb: 22 });
     const res = engine.evaluate({
       nowMs: 10_000,
       dsp,
       baseline,
-      yamnet: makeYamnet({ 'Ambulance (siren)': 0.7, Siren: 0.85 }, 10_000),
+      yamnet: makeYamnet({ Doorbell: 0.45, 'Ding-dong': 0.44 }),
     });
-    expect(res.alert?.triggerId).toBe('ambulance');
-    expect(res.evaluations.siren.reason).toContain('Yielded');
+    expect(res.evaluations.doorbell.rawScore).toBeCloseTo(0.45);
+    expect(res.alert).toBeNull();
+  });
+
+  it('rejects non-emergency sounds when speech, music, typing or TV wins, but never emergencies', () => {
+    const dsp = makeDsp({ tonalityDb: 16, effectiveSnrDb: 22, crestFactorDb: 12 });
+
+    const top1Speech = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ Speech: 0.6, Doorbell: 0.55 }),
+    });
+    expect(top1Speech.alert).toBeNull();
+    expect(top1Speech.evaluations.doorbell.reason).toContain('Speech');
+
+    const musicOutscores = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ Clapping: 0.9, Music: 0.38, 'Beep, bleep': 0.33 }),
+    });
+    expect(musicOutscores.evaluations.alarm_beep.reason).toContain('Music');
+
+    const alarmWithTv = new HybridFusionEngine();
+    const tvFrame = makeYamnet({ Television: 0.7, 'Smoke detector, smoke alarm': 0.8 });
+    alarmWithTv.evaluate({ nowMs: 10_000, dsp, baseline, yamnet: tvFrame });
+    const emergency = alarmWithTv.evaluate({ nowMs: 10_300, dsp, baseline, yamnet: tvFrame });
+    expect(emergency.alert?.triggerId).toBe('emergency_siren');
+  });
+
+  it('only fires Clap & Finger Snap on a sharp impulse loud enough above the room', () => {
+    const yamnet = makeYamnet({ Clapping: 0.85 });
+    const soft = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ crestFactorDb: 6, effectiveSnrDb: 22 }),
+      baseline,
+      yamnet,
+    });
+    expect(soft.alert).toBeNull();
+    expect(soft.evaluations.clap_snap.reason).toContain('non-impulsive');
+
+    const sharp = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ crestFactorDb: 12, rmsSnrDb: 16, effectiveSnrDb: 22 }),
+      baseline,
+      yamnet,
+    });
+    expect(sharp.alert?.triggerId).toBe('clap_snap');
+    expect(sharp.alert?.categoryId).toBe('people');
   });
 
   it('skips disabled triggers completely (0% false-alarm surface)', () => {
     const engine = new HybridFusionEngine();
     const dsp = makeDsp({ crestFactorDb: 12, effectiveSnrDb: 22, tonalityDb: 14 });
 
-    // People and home_pets are disabled by default
     const disabledRes = engine.evaluate({
       nowMs: 10_000,
       dsp,
       baseline,
-      yamnet: makeYamnet({ Clapping: 0.95, Bark: 0.92, Whistle: 0.9, 'Baby cry, infant cry': 0.9 }),
+      yamnet: makeYamnet({ 'Telephone bell ringing': 0.9, Buzzer: 0.9, Bark: 0.92 }),
     });
     expect(disabledRes.alert).toBeNull();
-    expect(disabledRes.evaluations.clap_snap).toBeUndefined();
+    expect(disabledRes.evaluations.phone_ring).toBeUndefined();
+    expect(disabledRes.evaluations.buzzer).toBeUndefined();
     expect(disabledRes.evaluations.dog_bark).toBeUndefined();
 
-    // Enabling clap_snap allows it to fire
-    engine.setTriggerEnabled('clap_snap', true);
+    engine.setTriggerEnabled('phone_ring', true);
     const enabledRes = engine.evaluate({
       nowMs: 10_500,
       dsp,
       baseline,
-      yamnet: makeYamnet({ Clapping: 0.85 }),
+      yamnet: makeYamnet({ 'Telephone bell ringing': 0.9 }),
     });
-    expect(enabledRes.alert?.triggerId).toBe('clap_snap');
-    expect(enabledRes.alert?.categoryId).toBe('people');
+    expect(enabledRes.alert?.triggerId).toBe('phone_ring');
+    expect(enabledRes.alert?.categoryId).toBe('doors');
   });
 
   it('supports ignoredYamnetClasses (+0.18 boost at >= 0.28; suppresses non-emergency when top-1 >= 0.40)', () => {
@@ -311,14 +403,11 @@ describe('HybridFusionEngine (v2)', () => {
     expect(suppressed.alert).toBeNull();
     expect(suppressed.suppression.active).toBe(true);
 
-    // Emergency smoke_fire STILL breaks through even when top-1 is ignored
-    const emergency = engine.evaluate({
-      nowMs: 10_500,
-      dsp,
-      baseline,
-      yamnet: makeYamnet({ Television: 0.72, 'Smoke detector, smoke alarm': 0.92 }),
-    });
-    expect(emergency.alert?.triggerId).toBe('smoke_fire');
+    // Emergency alerts still break through even when top-1 is ignored
+    const alarmFrame = makeYamnet({ Television: 0.72, 'Smoke detector, smoke alarm': 0.92 });
+    engine.evaluate({ nowMs: 10_500, dsp, baseline, yamnet: alarmFrame });
+    const emergency = engine.evaluate({ nowMs: 10_800, dsp, baseline, yamnet: alarmFrame });
+    expect(emergency.alert?.triggerId).toBe('emergency_siren');
   });
 
   it('supports addedLibrarySounds from EXTRA_YAMNET_LIBRARY', () => {
@@ -421,9 +510,22 @@ describe('HybridFusionEngine (v2)', () => {
     expect(migratedTriggers.knock).toBe(true);
     expect(migratedTriggers.doorbell).toBe(false);
     expect(migratedTriggers.phone_ring).toBe(false);
-    expect(migratedTriggers.smoke_fire).toBe(true);
-    expect(migratedTriggers.whistle).toBe(true);
+    expect(migratedTriggers.emergency_siren).toBe(true);
     expect(migratedTriggers.clap_snap).toBe(true);
+
+    const migratedV2 = migrateLegacyTriggerMap({
+      smoke_fire: false,
+      siren: true,
+      microwave: false,
+      alarm_clock: false,
+      door_slam: true,
+      dog_bark: true,
+    });
+    expect(migratedV2.emergency_siren).toBe(true);
+    expect(migratedV2.alarm_beep).toBe(false);
+    expect(migratedV2.knock).toBe(true);
+    expect(migratedV2.dog_bark).toBe(true);
+    expect(migratedV2).not.toHaveProperty('smoke_fire');
 
     const migratedOffsets = migrateLegacyOffsetMap({ doorbell: 0.08 });
     expect(migratedOffsets.doorbell).toBe(0.08);
@@ -432,7 +534,7 @@ describe('HybridFusionEngine (v2)', () => {
     const emergencyDelivery = resolveDeliveryForAlert(
       DEFAULT_ALERT_DELIVERY,
       DEFAULT_DELIVERY_OVERRIDES,
-      'smoke_fire',
+      'emergency_siren',
     );
     expect(emergencyDelivery.visualFlash).toBe('full_flash');
     expect(emergencyDelivery.autoDismissSec).toBe(0);

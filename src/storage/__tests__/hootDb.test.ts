@@ -400,13 +400,70 @@ describe('HootDb local IndexedDB persistence', () => {
     const loaded = await db.loadAll();
     expect(loaded.preferences.sensitivityOffsets.knock).toBe(0.2);
     expect(loaded.preferences.sensitivityOffsets.doorbell).toBe(-0.2);
-    expect(loaded.preferences.sensitivityOffsets.smoke_fire).toBe(0);
+    expect(loaded.preferences.sensitivityOffsets.emergency_siren).toBe(0);
 
     const exported = JSON.parse(await db.exportMetadataJson()) as Record<string, unknown>;
     expect(exported.note).toMatch(/no raw audio/i);
     expect(exported.customFingerprint).toBeTruthy();
     expect(Array.isArray(exported.recentAlerts)).toBe(true);
     db.close();
+  });
+
+  it('resets returning users from older catalogs to the clean 4-on / 3-off defaults, keeping custom sounds, theme accent and own profiles', async () => {
+    const factory = new FakeIndexedDbFactory();
+    const seed = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+    await seed.savePreferences({ accentColor: 'sage' });
+    await seed.saveCustomFingerprint(makeSampleFingerprint());
+    seed.close();
+
+    const store = factory.databases.get(HOOT_DB_NAME)!.stores.get('preferences')!.data;
+    const saved = store.get('current') as Record<string, unknown>;
+    store.set('current', {
+      ...saved,
+      catalogVersion: undefined,
+      enabledTriggers: {
+        smoke_fire: true,
+        dog_bark: true,
+        knock: true,
+        phone_ring: true,
+        clap_snap: false,
+        'custom:fp-mug-1': false,
+      },
+      sensitivityOffsets: { knock: -0.2, 'custom:fp-mug-1': 0.08 },
+      profiles: [
+        { id: 'everyday', name: 'Everyday', icon: 'sun', builtIn: true, presetId: 'quiet', enabledTriggers: { knock: true }, delivery: {} },
+        { id: 'mine', name: 'Study', icon: 'spark', presetId: 'quiet', enabledTriggers: { smoke_fire: true }, delivery: {} },
+      ],
+    });
+
+    const db = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+    const loaded = await db.loadAll();
+    const triggers = loaded.preferences.enabledTriggers;
+    expect(triggers.emergency_siren).toBe(true);
+    expect(triggers.doorbell).toBe(true);
+    expect(triggers.alarm_beep).toBe(true);
+    expect(triggers.clap_snap).toBe(true);
+    expect(triggers.phone_ring).toBe(false);
+    expect(triggers.buzzer).toBe(false);
+    expect(triggers.knock).toBe(false);
+    expect(triggers).not.toHaveProperty('smoke_fire');
+    expect(triggers).not.toHaveProperty('dog_bark');
+    expect(triggers['custom:fp-mug-1']).toBe(false);
+    expect(loaded.preferences.sensitivityOffsets.knock).toBe(0);
+    expect(loaded.preferences.sensitivityOffsets['custom:fp-mug-1']).toBe(0.08);
+    expect(loaded.preferences.accentColor).toBe('sage');
+    expect(loaded.customFingerprints).toHaveLength(1);
+    expect(loaded.preferences.profiles.find((p) => p.id === 'everyday')?.enabledTriggers.knock).toBe(false);
+    expect(loaded.preferences.profiles.find((p) => p.id === 'mine')?.enabledTriggers.emergency_siren).toBe(true);
+
+    await db.savePreferences({ presetId: 'fan_ac' });
+    const reopened = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+    await reopened.savePreferences({ enabledTriggers: { knock: true } });
+    const third = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+    expect((await third.loadAll()).preferences.enabledTriggers.knock).toBe(true);
+    db.close();
+    reopened.close();
+    third.close();
   });
 
   it('serializes concurrent partial preference patches without losing updates', async () => {

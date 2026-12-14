@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import '../../styles/sheet.css';
 import { HootIcon } from '../icons/HootIcon';
 
@@ -10,22 +11,44 @@ export interface SheetProps {
   children: ReactNode;
 }
 
+type SheetPhase = 'entering' | 'open' | 'closing';
+
+const SHEET_TRANSITION_MS = 180;
+const CLOSE_FALLBACK_MS = SHEET_TRANSITION_MS + 80;
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-function drawerDurationMs(element: Element): number {
-  if (typeof window === 'undefined') return 0;
-  const raw = getComputedStyle(element).getPropertyValue('--duration-drawer').trim();
-  const value = Number.parseFloat(raw);
-  if (!Number.isFinite(value)) return 280;
-  return raw.endsWith('ms') ? value : value * 1000;
+// Open sheets in stacking order; only the topmost one handles Escape and Tab.
+const sheetStack: symbol[] = [];
+
+function setAppInert(inert: boolean): void {
+  const app = document.querySelector<HTMLElement>('.hoot-app');
+  if (!app) return;
+  if (inert) app.setAttribute('inert', '');
+  else app.removeAttribute('inert');
+}
+
+function focusableWithin(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+  );
 }
 
 export function Sheet({ open, onClose, title, description, children }: SheetProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const [mounted, setMounted] = useState(open);
-  const [closing, setClosing] = useState(false);
+  const [phase, setPhase] = useState<SheetPhase>('entering');
   const titleId = useId();
   const descriptionId = useId();
 
@@ -33,96 +56,96 @@ export function Sheet({ open, onClose, title, description, children }: SheetProp
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  const finishClose = () => {
-    const dialog = dialogRef.current;
-    if (dialog && dialog.open && typeof dialog.close === 'function') {
-      dialog.close();
-    }
-    setClosing(false);
-    setMounted(false);
-    const opener = openerRef.current;
-    openerRef.current = null;
-    if (opener && opener.isConnected) opener.focus();
-  };
-
-  // Sync mount/close state and call showModal() synchronously before paint
   useIsoLayoutEffect(() => {
     if (open) {
       if (!mounted) {
+        setPhase('entering');
         setMounted(true);
-        setClosing(false);
+      } else if (phase === 'closing') {
+        setPhase('open');
+      }
+      return;
+    }
+    if (mounted && phase !== 'closing') setPhase('closing');
+  }, [open, mounted, phase]);
+
+  useEffect(() => {
+    if (!mounted || phase !== 'entering') return;
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => setPhase('open'));
+    });
+    return () => {
+      window.cancelAnimationFrame(first);
+      window.cancelAnimationFrame(second);
+    };
+  }, [mounted, phase]);
+
+  useEffect(() => {
+    if (phase !== 'closing') return;
+    const timer = window.setTimeout(() => setMounted(false), CLOSE_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
+  useIsoLayoutEffect(() => {
+    if (!mounted) return;
+    const token = Symbol('sheet');
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement ? active : null;
+
+    sheetStack.push(token);
+    setAppInert(true);
+    panelRef.current?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (sheetStack[sheetStack.length - 1] !== token) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
         return;
       }
-      setClosing(false);
-      const dialog = dialogRef.current;
-      if (dialog && !dialog.open) {
-        const active = document.activeElement;
-        openerRef.current = active instanceof HTMLElement ? active : null;
-        if (typeof dialog.showModal === 'function') {
-          dialog.showModal();
-        } else {
-          dialog.setAttribute('open', '');
-        }
+      if (event.key !== 'Tab') return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = focusableWithin(panel);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        panel.focus({ preventScroll: true });
+        return;
       }
-      return;
-    }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const current = document.activeElement;
+      const inside = current instanceof Node && panel.contains(current);
+      if (event.shiftKey && (current === first || current === panel || !inside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (current === last || !inside)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
 
-    if (!mounted) return;
-
-    const dialog = dialogRef.current;
-    if (!dialog || !dialog.open) {
-      finishClose();
-      return;
-    }
-
-    setClosing(true);
-    const duration = drawerDurationMs(dialog);
-    if (duration <= 0) {
-      finishClose();
-      return;
-    }
-
-    const fallbackTimer = window.setTimeout(() => {
-      finishClose();
-    }, duration + 60);
-
-    return () => window.clearTimeout(fallbackTimer);
-  }, [open, mounted]);
-
-  // Clean body scroll lock without collapsing mobile dvh on <html>
-  useEffect(() => {
-    if (!mounted || typeof document === 'undefined') return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+      const index = sheetStack.indexOf(token);
+      if (index !== -1) sheetStack.splice(index, 1);
+      if (sheetStack.length === 0) setAppInert(false);
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [mounted]);
 
-  useEffect(
-    () => () => {
-      const opener = openerRef.current;
-      if (opener && opener.isConnected) opener.focus();
-    },
-    [],
-  );
-
   if (!mounted) return null;
 
-  return (
-    <dialog
-      ref={dialogRef}
+  const sheet = (
+    <div
       className="hoot-sheet"
-      data-closing={closing ? 'true' : undefined}
+      role="dialog"
+      aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
-      onCancel={(event) => {
-        event.preventDefault();
-        onCloseRef.current();
-      }}
-      onClose={() => {
-        if (open) onCloseRef.current();
-      }}
+      data-phase={phase}
     >
       <div
         className="hoot-sheet-backdrop"
@@ -130,10 +153,16 @@ export function Sheet({ open, onClose, title, description, children }: SheetProp
         onClick={() => onCloseRef.current()}
       />
       <div
+        ref={panelRef}
         className="hoot-sheet-panel"
-        onAnimationEnd={(event) => {
-          if (closing && event.target === event.currentTarget) {
-            finishClose();
+        tabIndex={-1}
+        onTransitionEnd={(event) => {
+          if (
+            phase === 'closing' &&
+            event.target === event.currentTarget &&
+            event.propertyName === 'opacity'
+          ) {
+            setMounted(false);
           }
         }}
       >
@@ -159,6 +188,8 @@ export function Sheet({ open, onClose, title, description, children }: SheetProp
         </header>
         <div className="hoot-sheet-body">{children}</div>
       </div>
-    </dialog>
+    </div>
   );
+
+  return typeof document === 'undefined' ? sheet : createPortal(sheet, document.body);
 }

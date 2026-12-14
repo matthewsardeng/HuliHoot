@@ -1,5 +1,5 @@
 import { SELF_MUTE_DURATION_MS } from '../audio/fusionEngine';
-import { getTriggerMeta, type AlertEvent, type TriggerId } from '../audio/types';
+import { getTriggerMeta, isEmergencyTrigger, type AlertEvent, type TriggerId } from '../audio/types';
 import {
   DEFAULT_ALERT_DELIVERY,
   type AlertDeliveryConfig,
@@ -9,10 +9,10 @@ import {
 } from '../contracts/hootContract';
 
 export const VIBRATE_PATTERNS: Record<VibratePattern, readonly number[]> = {
-  short: [100],
-  double: [120, 80, 140],
-  urgent: [220, 80, 220, 80, 260],
-  long: [450],
+  short: [160],
+  double: [220, 90, 240],
+  urgent: [300, 100, 300, 100, 360],
+  long: [550],
 };
 
 /** Backward-compatible per-trigger fallback vibration patterns. */
@@ -20,7 +20,7 @@ export const ALERT_VIBRATION_PATTERNS: Record<TriggerId, readonly number[]> = {
   knock: VIBRATE_PATTERNS.double,
   doorbell: [180, 90, 260],
   alarm: VIBRATE_PATTERNS.urgent,
-  smoke_fire: VIBRATE_PATTERNS.urgent,
+  emergency_siren: VIBRATE_PATTERNS.urgent,
   attention: [90, 60, 90, 60, 140],
   custom: [140, 70, 200],
 };
@@ -248,6 +248,8 @@ export class WakeLockManager {
 
 export type ExtendedNotificationOptions = NotificationOptions & {
   renotify?: boolean;
+  vibrate?: number[];
+  timestamp?: number;
 };
 
 export interface AlertEnvironment {
@@ -576,8 +578,15 @@ export class AlertDispatcher {
       badge: '/icons/badge-96.png',
       tag: delivery.osNotificationStack ? `hoot-${event.id}` : 'hoot-latest',
       silent: !delivery.osNotificationSound,
+      requireInteraction: isEmergencyTrigger(event.triggerId),
+      timestamp: event.timestampMs,
       ...(delivery.osNotificationStack ? {} : { renotify: true }),
     };
+    // Chrome throws a TypeError when `silent: true` is combined with `vibrate`.
+    if (delivery.vibrateEnabled && delivery.osNotificationSound) {
+      const pattern = VIBRATE_PATTERNS[delivery.vibratePattern] ?? VIBRATE_PATTERNS.double;
+      notifOptions.vibrate = [...pattern];
+    }
 
     // Prefer Service Worker registration.showNotification FIRST when active
     // (required for Android WebAPK HuliHoot owl badge & icon branding).

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AlertEvent } from '../../audio/types';
 import type { RelayPeer, RelayStatus } from '../../contracts/hootContract';
 import {
@@ -194,9 +194,7 @@ describe('DeviceRelay routing & presence', () => {
     // Phone publishes alert -> PC receives it as remote
     const published = await phone.publishAlert(makeAlert({ id: 'evt-knock-99' }));
     expect(published).toBe(true);
-    await new Promise((r) => setTimeout(r, 20));
-
-    expect(receivedOnPc).toHaveLength(1);
+    await vi.waitFor(() => expect(receivedOnPc).toHaveLength(1), { timeout: 2000 });
     expect(receivedOnPc[0].id).toBe('evt-knock-99');
     expect(receivedOnPc[0].remote).toBe(true);
     expect(receivedOnPc[0].sourceDeviceName).toBe('Doorway Phone');

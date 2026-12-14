@@ -224,7 +224,7 @@ async function openSheetBySelector(cdp, selector, label) {
   })()`);
   if (!clicked) throw new Error(`Button not found: ${label} (${selector})`);
   await pollUntil(
-    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open]'))`),
+    () => cdp.evalJson(`Boolean(document.querySelector('.hoot-sheet[role="dialog"]'))`),
     5_000,
     80,
     `${label} sheet open`,
@@ -233,13 +233,13 @@ async function openSheetBySelector(cdp, selector, label) {
 }
 
 async function closeOpenSheet(cdp) {
-  await cdp.evalJson(`document.querySelector('dialog.hoot-sheet[open] button[aria-label="Close"]')?.click()`);
+  await cdp.evalJson(`document.querySelector('.hoot-sheet[role="dialog"] button[aria-label="Close"]')?.click()`);
   await waitForSheetClosed(cdp);
 }
 
 async function waitForSheetClosed(cdp) {
   await pollUntil(
-    () => cdp.evalJson(`!document.querySelector('dialog.hoot-sheet[open]')`),
+    () => cdp.evalJson(`!document.querySelector('.hoot-sheet[role="dialog"]')`),
     5_000,
     80,
     'sheet close',
@@ -600,7 +600,7 @@ try {
   const tuningOverflow = await getHorizontalOverflow(cdp);
 
   const tuningAudit = await cdp.evalJson(`(() => {
-    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const dlg = document.querySelector('.hoot-sheet[role="dialog"]');
     const hasDisclosure = Boolean(dlg?.querySelector('details.hoot-disclosure'));
     const hasDiagnosticsText = /diagnostics/i.test(dlg?.innerText || '');
     const testBtns = Array.from(dlg?.querySelectorAll('.hoot-button-grid button') || []);
@@ -639,40 +639,31 @@ try {
   );
 
   // =========================================================================
-  // Check 3: Categories, Multi-Alert Stacking, Account & Privacy + IndexedDB
+  // Check 3: Flat 7-sound list, Multi-Alert Stacking, Account & Privacy + IndexedDB
   // =========================================================================
-  const categoriesCheck = await cdp.evalJson(`(() => {
-    const cards = Array.from(document.querySelectorAll('button[aria-controls^="hoot-cat-panel-"]'));
-    const peopleSwitch = document.querySelector('label[aria-label*="People"] input[type="checkbox"]');
-    const homeSwitch = document.querySelector('label[aria-label*="Home"] input[type="checkbox"]');
-    const peopleOffInitially = peopleSwitch ? !peopleSwitch.checked : false;
-    const homeOffInitially = homeSwitch ? !homeSwitch.checked : false;
-
-    const emBtn = document.querySelector('button[aria-controls="hoot-cat-panel-emergency"]');
-    emBtn?.click();
-    const pplBtn = document.querySelector('button[aria-controls="hoot-cat-panel-people"]');
-    pplBtn?.click();
-
-    return { cardCount: cards.length, peopleOffInitially, homeOffInitially };
-  })()`);
-  await sleep(150);
-
-  const expandedCategories = await cdp.evalJson(`(() => {
-    const emText = document.querySelector('#hoot-cat-panel-emergency')?.innerText || '';
-    const pplText = document.querySelector('#hoot-cat-panel-people')?.innerText || '';
-    const emOk =
-      emText.includes('Ambulance') &&
-      emText.includes('Police') &&
-      emText.includes('Fire truck') &&
-      emText.includes('Smoke');
-    const pplOk =
-      pplText.includes('Clap & finger snap') &&
-      pplText.includes('Shout & scream') &&
-      pplText.includes('Whistle');
-    // Collapse them back to keep main viewport tidy
-    document.querySelector('button[aria-controls="hoot-cat-panel-emergency"]')?.click();
-    document.querySelector('button[aria-controls="hoot-cat-panel-people"]')?.click();
-    return { emOk, pplOk };
+  const coreListCheck = await cdp.evalJson(`(() => {
+    const expectOn = ['emergency_siren', 'doorbell', 'alarm_beep', 'clap_snap'];
+    const expectOff = ['phone_ring', 'buzzer', 'knock'];
+    const onList = document.querySelector('ul[aria-label="Core sounds"]');
+    const offList = document.querySelector('ul[aria-label="Optional sounds"]');
+    const divider = document.querySelector('.hoot-list-divider');
+    const idsIn = (list) =>
+      list ? Array.from(list.querySelectorAll('input[id^="hoot-trigger-"]')).map((i) => i.id.replace('hoot-trigger-', '')) : [];
+    const checkedIn = (list) =>
+      list ? Array.from(list.querySelectorAll('input[id^="hoot-trigger-"]')).map((i) => i.checked) : [];
+    const onIds = idsIn(onList);
+    const offIds = idsIn(offList);
+    const dividerAfterOn =
+      Boolean(divider && onList && offList) &&
+      Boolean(onList.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      Boolean(divider.compareDocumentPosition(offList) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return {
+      flatCount: onIds.length + offIds.length,
+      onOk: JSON.stringify(onIds) === JSON.stringify(expectOn) && checkedIn(onList).every(Boolean),
+      offOk: JSON.stringify(offIds) === JSON.stringify(expectOff) && checkedIn(offList).every((c) => !c),
+      dividerOk: dividerAfterOn && (divider?.textContent || '').includes('Optional sounds (off by default)'),
+      noAccordions: document.querySelectorAll('button[aria-controls^="hoot-cat-panel-"]').length === 0,
+    };
   })()`);
 
   // Trigger 2 test alerts back-to-back without pressing "Got it"
@@ -680,7 +671,7 @@ try {
   await cdp.evalJson(`document.querySelector('input[name="hoot-room-type"][value="fan_ac"]')?.click()`);
   await sleep(80);
   await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-button-grid button'));
     const btn = buttons.find((b) => b.textContent?.includes('Doorbell'));
     btn?.click();
   })()`);
@@ -689,7 +680,7 @@ try {
 
   await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
   await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-button-grid button'));
     const btn = buttons.find((b) => b.textContent?.includes('Knock'));
     btn?.click();
   })()`);
@@ -720,12 +711,12 @@ try {
   const accountOverflow = await getHorizontalOverflow(cdp);
 
   await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] button'));
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] button'));
     const btn = buttons.find((b) => b.textContent?.includes('Download my data'));
     btn?.click();
   })()`);
   const exportSavedOk = await pollUntil(
-    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open]')?.innerText.includes('Saved as hulihoot-data.json.'))`),
+    () => cdp.evalJson(`Boolean(document.querySelector('.hoot-sheet[role="dialog"]')?.innerText.includes('Saved as hulihoot-data.json.'))`),
     5_000,
     100,
     'Saved as hulihoot-data.json.',
@@ -787,11 +778,11 @@ try {
   })()`);
 
   const check3Ok =
-    categoriesCheck.cardCount === 5 &&
-    categoriesCheck.peopleOffInitially &&
-    categoriesCheck.homeOffInitially &&
-    expandedCategories.emOk &&
-    expandedCategories.pplOk &&
+    coreListCheck.flatCount === 7 &&
+    coreListCheck.onOk &&
+    coreListCheck.offOk &&
+    coreListCheck.dividerOk &&
+    coreListCheck.noAccordions &&
     multiAlertAudit.cardCount >= 2 &&
     multiAlertAudit.uniformActions &&
     accountOverflow <= 0 &&
@@ -803,9 +794,9 @@ try {
     idbAudit.counts.alerts > 0;
   recordCheck(
     3,
-    'Categories, Multi-Alert Stacking, Account & Privacy + IndexedDB',
+    'Flat 7-sound list, Multi-Alert Stacking, Account & Privacy + IndexedDB',
     check3Ok,
-    `cats=${categoriesCheck.cardCount}, pplOff=${categoriesCheck.peopleOffInitially}, homeOff=${categoriesCheck.homeOffInitially}, emOk=${expandedCategories.emOk}, pplOk=${expandedCategories.pplOk}, stacked=${multiAlertAudit.cardCount}, uniformBtn=${multiAlertAudit.uniformActions}, export=${exportSavedOk}, recent=${persistedRecent}, fanAc=${fanAcPersisted}, idb=${JSON.stringify(idbAudit.counts)}, forbidden=${idbAudit.hits.length}`,
+    `sounds=${coreListCheck.flatCount}, on4=${coreListCheck.onOk}, off3=${coreListCheck.offOk}, divider=${coreListCheck.dividerOk}, noAccordions=${coreListCheck.noAccordions}, stacked=${multiAlertAudit.cardCount}, uniformBtn=${multiAlertAudit.uniformActions}, export=${exportSavedOk}, recent=${persistedRecent}, fanAc=${fanAcPersisted}, idb=${JSON.stringify(idbAudit.counts)}, forbidden=${idbAudit.hits.length}`,
   );
 
   // =========================================================================
@@ -816,12 +807,12 @@ try {
   antiSlopViolations.push(...pairSlop.gradientHits, ...pairSlop.capsHits);
 
   await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] button'));
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] button'));
     const btn = buttons.find((b) => b.textContent?.includes('Create code'));
     btn?.click();
   })()`);
   await pollUntil(
-    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open] .hoot-pair-code'))`),
+    () => cdp.evalJson(`Boolean(document.querySelector('.hoot-sheet[role="dialog"] .hoot-pair-code'))`),
     5_000,
     100,
     'pairing code rendered',
@@ -829,8 +820,8 @@ try {
   await sleep(150);
   const pairOverflow = await getHorizontalOverflow(cdp);
   const pairAudit = await cdp.evalJson(`(() => {
-    const code = (document.querySelector('dialog.hoot-sheet[open] .hoot-pair-code')?.textContent || '').trim();
-    const qrSvg = document.querySelector('dialog.hoot-sheet[open] svg[aria-label="Pairing QR code"]');
+    const code = (document.querySelector('.hoot-sheet[role="dialog"] .hoot-pair-code')?.textContent || '').trim();
+    const qrSvg = document.querySelector('.hoot-sheet[role="dialog"] svg[aria-label="Pairing QR code"]');
     return {
       code,
       codeValid: /^[A-Z0-9]{6}$/.test(code),
@@ -849,7 +840,7 @@ try {
     const expectedTabs = ['Terms & Conditions', 'Data Privacy', 'Safety & Licenses'];
     const results = [];
     for (const label of expectedTabs) {
-      const tab = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] [role="tab"]'))
+      const tab = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] [role="tab"]'))
         .find((b) => (b.textContent || '').trim() === label);
       if (!tab) {
         results.push({ label, found: false, hasContent: false, overflow: 999 });
@@ -857,7 +848,7 @@ try {
       }
       tab.click();
       await new Promise((r) => setTimeout(r, 80));
-      const panel = document.querySelector('dialog.hoot-sheet[open] [role="tabpanel"]');
+      const panel = document.querySelector('.hoot-sheet[role="dialog"] [role="tabpanel"]');
       const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
       results.push({
         label,
@@ -922,7 +913,7 @@ try {
   // Trigger a fresh test alert so both ActiveAlertCard and RecentAlerts are visible on mobile
   await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
   await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-button-grid button'));
     const btn = buttons.find((b) => b.textContent?.includes('Knock'));
     btn?.click();
   })()`);
@@ -991,10 +982,10 @@ try {
   // Open Options sheet on 360px mobile
   await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Mobile Options sheet');
   const mobileTuningSheet = await cdp.evalJson(`(() => {
-    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const dlg = document.querySelector('.hoot-sheet[role="dialog"]');
     const backdrop = dlg?.querySelector('.hoot-sheet-backdrop');
     return {
-      open: Boolean(dlg?.open),
+      open: Boolean(dlg),
       hasBackdrop: Boolean(backdrop),
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
@@ -1005,10 +996,10 @@ try {
   // Open Account sheet on 360px mobile
   await openSheetBySelector(cdp, 'button[aria-label="Account, privacy and legal"]', 'Mobile Account sheet');
   const mobileAccountSheet = await cdp.evalJson(`(() => {
-    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const dlg = document.querySelector('.hoot-sheet[role="dialog"]');
     const backdrop = dlg?.querySelector('.hoot-sheet-backdrop');
     return {
-      open: Boolean(dlg?.open),
+      open: Boolean(dlg),
       hasBackdrop: Boolean(backdrop),
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };

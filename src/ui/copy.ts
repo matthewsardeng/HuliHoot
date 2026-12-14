@@ -24,7 +24,7 @@ export const CATEGORY_ICON: Record<SoundCategoryId, HootIconName> = {
 };
 
 export const TRIGGER_ICON: Record<string, HootIconName> = {
-  // emergency
+  emergency_siren: 'siren',
   smoke_fire: 'fire',
   ambulance: 'ambulance',
   police: 'shieldAlert',

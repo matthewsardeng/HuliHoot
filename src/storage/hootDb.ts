@@ -1,6 +1,7 @@
 import { createDefaultBaseline, DSP_BAND_COUNT } from '../audio/dspEngine';
 import { MAX_CUSTOM_FINGERPRINTS } from '../audio/fusionEngine';
 import {
+  CATALOG_VERSION,
   createDefaultEnabledTriggers,
   createDefaultSensitivityOffsets,
   ENVIRONMENT_PRESETS,
@@ -153,6 +154,7 @@ interface SerializedPreferences {
   historyLimit: HistoryLimit;
   relayPreferences: StoredRelayPreferences;
   updatedAtMs: number;
+  catalogVersion?: number;
 }
 
 function clampSensitivity(value: unknown): number {
@@ -503,7 +505,29 @@ function serializePreferences(prefs: StoredLocalPreferences): SerializedPreferen
     historyLimit: isHistoryLimit(prefs.historyLimit) ? prefs.historyLimit : 200,
     relayPreferences: sanitizeRelayPreferences(prefs.relayPreferences),
     updatedAtMs: prefs.updatedAtMs,
+    catalogVersion: CATALOG_VERSION,
   };
+}
+
+function keepCustomKeys<T>(
+  defaults: Record<string, T>,
+  raw: unknown,
+  isValue: (v: unknown) => v is T,
+): Record<string, T> {
+  const result = { ...defaults };
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k.startsWith('custom') && isValue(v)) result[k] = v;
+    }
+  }
+  return result;
+}
+
+function resetProfilesToCatalog(raw: unknown): HootProfile[] {
+  const userProfiles = sanitizeProfiles(raw).filter(
+    (p) => !p.builtIn && !DEFAULT_PROFILES.some((d) => d.id === p.id),
+  );
+  return [...cloneDefaultProfiles(), ...userProfiles];
 }
 
 function deserializePreferences(raw: unknown): StoredLocalPreferences {
@@ -514,12 +538,25 @@ function deserializePreferences(raw: unknown): StoredLocalPreferences {
   const legacyOutputMode = isOutputMode(obj.outputMode) ? obj.outputMode : defaults.outputMode;
   const delivery = sanitizeDelivery(obj.delivery, obj.delivery ? undefined : legacyOutputMode);
   const outputMode: OutputMode = delivery.chimeEnabled ? 'chime' : 'visual';
+  const catalogIsCurrent = obj.catalogVersion === CATALOG_VERSION;
 
   return {
     presetId: isEnvironmentPresetId(obj.presetId) ? obj.presetId : defaults.presetId,
     outputMode,
-    enabledTriggers: sanitizeTriggerMap(obj.enabledTriggers),
-    sensitivityOffsets: sanitizeOffsetMap(obj.sensitivityOffsets),
+    enabledTriggers: catalogIsCurrent
+      ? sanitizeTriggerMap(obj.enabledTriggers)
+      : keepCustomKeys(
+          createDefaultEnabledTriggers(),
+          obj.enabledTriggers,
+          (v): v is boolean => typeof v === 'boolean',
+        ),
+    sensitivityOffsets: catalogIsCurrent
+      ? sanitizeOffsetMap(obj.sensitivityOffsets)
+      : keepCustomKeys(
+          createDefaultSensitivityOffsets(),
+          obj.sensitivityOffsets,
+          (v): v is number => typeof v === 'number' && Number.isFinite(v),
+        ),
     baseline: deserializeBaseline(obj.baseline),
     cloudSyncConsent:
       typeof obj.cloudSyncConsent === 'boolean' ? obj.cloudSyncConsent : defaults.cloudSyncConsent,
@@ -527,7 +564,7 @@ function deserializePreferences(raw: unknown): StoredLocalPreferences {
     deliveryOverrides: obj.deliveryOverrides
       ? cloneDeliveryOverrides(obj.deliveryOverrides)
       : cloneDeliveryOverrides(DEFAULT_DELIVERY_OVERRIDES),
-    profiles: sanitizeProfiles(obj.profiles),
+    profiles: catalogIsCurrent ? sanitizeProfiles(obj.profiles) : resetProfilesToCatalog(obj.profiles),
     activeProfileId:
       typeof obj.activeProfileId === 'string' && obj.activeProfileId
         ? obj.activeProfileId
@@ -837,7 +874,7 @@ export class HootDb {
       if (partial.enabledTriggers) {
         if (typeof partial.enabledTriggers.attention === 'boolean') {
           const val = partial.enabledTriggers.attention;
-          for (const k of ['clap_snap', 'whistle', 'shout']) {
+          for (const k of ['clap_snap']) {
             if (typeof partial.enabledTriggers[k] !== 'boolean') {
               nextEnabled[k] = val;
             }
@@ -845,17 +882,7 @@ export class HootDb {
         }
         if (typeof partial.enabledTriggers.alarm === 'boolean') {
           const val = partial.enabledTriggers.alarm;
-          for (const k of [
-            'smoke_fire',
-            'ambulance',
-            'police',
-            'fire_truck',
-            'siren',
-            'alarm_beep',
-            'microwave',
-            'alarm_clock',
-            'buzzer',
-          ]) {
+          for (const k of ['emergency_siren', 'alarm_beep', 'buzzer']) {
             if (typeof partial.enabledTriggers[k] !== 'boolean') {
               nextEnabled[k] = val;
             }

@@ -236,7 +236,7 @@ function make48kDoorbellWav(filePath) {
   writeMonoWav16(filePath, pcm, sr);
 }
 
-async function runLiveMicProbe({ browserBin, benchUrl, wavPath, profileDir, waitMs = 3600 }) {
+async function runLiveMicProbe({ browserBin, benchUrl, wavPath, profileDir, waitMs = 3600, enableTriggers = [] }) {
   const proc = spawn(
     browserBin,
     [
@@ -297,6 +297,14 @@ async function runLiveMicProbe({ browserBin, benchUrl, wavPath, profileDir, wait
 
     await client.send('Page.navigate', { url: benchUrl });
     await waitForModelReady(client, 20_000);
+
+    for (const id of enableTriggers) {
+      await client.evalJson(`(() => {
+        const btn = document.querySelector('[data-testid="trigger-toggle-${id}"]');
+        if (btn && btn.getAttribute('aria-checked') !== 'true') btn.click();
+      })()`);
+    }
+    await sleep(100);
 
     await client.evalJson(`document.querySelector('[data-testid="arm-mic-btn"]').click()`);
     await sleep(waitMs);
@@ -698,7 +706,9 @@ try {
     benchUrl: BENCH_URL,
     wavPath: knockWav,
     profileDir: join(tempProfile, 'mic-knock-profile'),
-    waitMs: 3800,
+    // The first loop lands in the 2s room warmup; wait for the second loop.
+    waitMs: 6500,
+    enableTriggers: ['knock'],
   });
   const liveRing = await runLiveMicProbe({
     browserBin,
@@ -706,6 +716,7 @@ try {
     wavPath: ringWav,
     profileDir: join(tempProfile, 'mic-ring-profile'),
     waitMs: 3200,
+    enableTriggers: ['phone_ring'],
   });
   const liveTyping = await runLiveMicProbe({
     browserBin,
@@ -731,9 +742,9 @@ try {
 
   const hasKnockEntry = (entries) => entries.some((e) => e.toLowerCase().includes('door knock'));
   const hasRingEntry = (entries) =>
-    entries.some((e) => e.toLowerCase().includes('phone ringing') || e.toLowerCase().includes('doorbell'));
+    entries.some((e) => e.toLowerCase().includes('phone ring') || e.toLowerCase().includes('doorbell'));
   const hasAlarmEntry = (entries) =>
-    entries.some((e) => e.toLowerCase().includes('appliance beep') || e.toLowerCase().includes('smoke & fire'));
+    entries.some((e) => e.toLowerCase().includes('timer beep') || e.toLowerCase().includes('emergency'));
 
   const liveKnockOk =
     liveKnock.armed &&

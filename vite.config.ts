@@ -23,6 +23,7 @@ export default defineConfig({
         'models/yamnet.tflite',
         'models/audio_wasm_internal.js',
         'models/audio_wasm_internal.wasm',
+        'sw-notifications.js',
       ],
       manifest: {
         id: '/',
@@ -82,6 +83,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: ['/sw-notifications.js'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,tflite}'],
         globIgnores: ['**/audio_wasm_nosimd_internal.*'],
