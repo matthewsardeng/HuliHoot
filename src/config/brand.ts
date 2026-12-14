@@ -2,9 +2,9 @@ export const BRAND = {
   /** Single-source working title — change here to rename app & PWA manifest. */
   name: 'Hoot',
   shortName: 'Hoot',
-  tagline: 'Private on-device sound awareness for headphones & quiet rooms',
+  tagline: 'Hear the room with your headphones on',
   description:
-    'Installable, offline-capable visual sound awareness instrument powered by local Edge AI (YAMNet) and deterministic DSP. Zero audio recorded or uploaded.',
+    'Hoot listens to the room for you and lets you know about a knock, a doorbell, or an alarm. Works offline. Audio never leaves your device.',
   version: '0.1.0-phase1',
   themeColor: '#F7F6F2',
   backgroundColor: '#F7F6F2',

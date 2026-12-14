@@ -6,10 +6,10 @@
     {
       "id": "K1",
       "title": "Brand Identity, Geometric Logo & Anti-Slop Token System",
-      "status": "pending",
-      "verifiedAt": null,
+      "status": "done",
+      "verifiedAt": "2026-12-14T19:27:06+08:00",
       "commit": null,
-      "notes": ""
+      "notes": "Owl mark (HootLogo.tsx, currentColor) + favicon.svg/16/32, apple-touch 180, 192, 512, maskable. tokens.css: light/dark/high-contrast/OLED via data-theme + data-standby, ease curves, reduced-motion, prefers-contrast; loaded from index.html. devPreview.ts (?mock=1, applyTheme, applyStandby). typecheck, 26 tests, build pass; 0 gradients/uppercase; diff inside Keon paths; themes verified in browser."
     },
     {
       "id": "K2",
