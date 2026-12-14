@@ -18,10 +18,12 @@ interface ListenInstrumentProps {
   controller?: HootController;
 }
 
-const WAVE_BAR_COUNT = 16;
+const WAVE_BAR_COUNT = 48;
 const WAVE_IDLE_WEIGHTS: readonly number[] = [
-  0.18, 0.24, 0.34, 0.44, 0.56, 0.68, 0.78, 0.84,
-  0.84, 0.78, 0.68, 0.56, 0.44, 0.34, 0.24, 0.18,
+  0.14, 0.22, 0.34, 0.26, 0.44, 0.62, 0.84, 0.96, 0.78, 0.94, 0.68, 0.56,
+  0.64, 0.46, 0.36, 0.58, 0.82, 0.66, 0.42, 0.26, 0.52, 0.76, 0.90, 0.68,
+  0.96, 0.84, 0.56, 0.22, 0.14, 0.42, 0.64, 0.48, 0.34, 0.28, 0.56, 0.78,
+  0.92, 1.00, 0.74, 0.90, 0.86, 0.62, 0.46, 0.52, 0.36, 0.28, 0.20, 0.12,
 ];
 
 function resolveWaveHeights(
@@ -30,17 +32,18 @@ function resolveWaveHeights(
   isOn: boolean,
 ): number[] {
   if (!isOn) {
-    return WAVE_IDLE_WEIGHTS.map((w) => Number((0.14 + w * 0.12).toFixed(3)));
+    return WAVE_IDLE_WEIGHTS.map((w) => Number((0.08 + w * 0.38).toFixed(3)));
   }
   const baseLevel = Math.min(1, Math.max(0, levelNormalized));
   if (waveBands && waveBands.length >= WAVE_BAR_COUNT) {
     return Array.from({ length: WAVE_BAR_COUNT }, (_, i) => {
       const val = Math.min(1, Math.max(0, waveBands[i] ?? baseLevel));
-      return Number(Math.max(0.16, val).toFixed(3));
+      return Number(Math.max(0.08, val).toFixed(3));
     });
   }
+  const boosted = Math.min(1, Math.pow(baseLevel, 0.62) * 1.15);
   return WAVE_IDLE_WEIGHTS.map((w) =>
-    Number(Math.max(0.16, Math.min(1, 0.16 + baseLevel * w * 0.92)).toFixed(3)),
+    Number(Math.max(0.08, Math.min(1, 0.08 + boosted * w * 0.92)).toFixed(3)),
   );
 }
 

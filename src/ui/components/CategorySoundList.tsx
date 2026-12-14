@@ -102,34 +102,36 @@ export function CategorySoundList({ snapshot, actions, onTeachSound }: CategoryS
 
         {enabled ? (
           <div className="hoot-sub-row-controls">
-            <div className="flex items-center gap-1">
-              <span className="hoot-xs hoot-muted">Sensitivity:</span>
+            <div className="flex items-center">
+              <span className="hoot-xs hoot-muted mr-1">Sensitivity</span>
               <button
                 type="button"
-                className="hoot-btn hoot-btn-compact"
-                style={{ minWidth: 44, paddingInline: 8 }}
+                className="hoot-stepper-btn"
                 aria-label={`Less sensitive for ${trigger.label}`}
                 disabled={offset >= SENSITIVITY_MAX}
                 onClick={() =>
                   actions.setSensitivityOffset(trigger.id, snapSensitivity(offset + SENSITIVITY_STEP))
                 }
               >
-                −
+                <span className="hoot-stepper-circle" aria-hidden="true">
+                  −
+                </span>
               </button>
-              <span className="hoot-xs font-semibold tabular-nums px-1">
+              <span className="hoot-xs font-semibold tabular-nums min-w-[44px] text-center">
                 {formatSensitivityShort(offset)}
               </span>
               <button
                 type="button"
-                className="hoot-btn hoot-btn-compact"
-                style={{ minWidth: 44, paddingInline: 8 }}
+                className="hoot-stepper-btn"
                 aria-label={`More sensitive for ${trigger.label}`}
                 disabled={offset <= SENSITIVITY_MIN}
                 onClick={() =>
                   actions.setSensitivityOffset(trigger.id, snapSensitivity(offset - SENSITIVITY_STEP))
                 }
               >
-                +
+                <span className="hoot-stepper-circle" aria-hidden="true">
+                  +
+                </span>
               </button>
             </div>
             <button

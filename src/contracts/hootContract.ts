@@ -353,7 +353,7 @@ export interface TelemetrySnapshot {
   floorRmsDb: number;
   snrDb: number;
   levelNormalized: number;
-  /** 16 normalized (0..1) spectral wave bar heights for the live sound-wave visualizer */
+  /** 48 normalized (0..1) spectral wave bar heights for the live sound-wave visualizer */
   waveBands?: readonly number[];
   isClipping: boolean;
   latencyMs: number;

@@ -5,7 +5,6 @@ import {
   SENSITIVITY_MIN,
   SENSITIVITY_STEP,
   getTriggerMeta,
-  isEmergencyTrigger,
   type EnvironmentPresetId,
   type HootActions,
   type HootSnapshot,
@@ -233,7 +232,6 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
         <div className="hoot-button-grid">
           {testTriggers.map((id) => {
             const meta = getTriggerMeta(id, snapshot.customFingerprints);
-            const emergency = isEmergencyTrigger(id);
             return (
               <button
                 key={id}
@@ -246,7 +244,7 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
                   name={getIconForTrigger(id, snapshot.customFingerprints)}
                   size={18}
                   jiggle
-                  style={{ color: emergency ? 'var(--accent-alarm)' : 'var(--hoot-accent)' }}
+                  style={{ color: 'var(--hoot-accent)' }}
                 />
                 <span className="hoot-truncate">{meta.shortLabel}</span>
               </button>

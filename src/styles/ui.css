@@ -260,8 +260,8 @@
 }
 
 .hoot-glyph-emergency {
-  background: var(--accent-alarm-soft);
-  color: var(--accent-alarm);
+  background: var(--hoot-accent-soft);
+  color: var(--hoot-accent);
 }
 
 .hoot-switch {
@@ -323,25 +323,37 @@
 .hoot-wave {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 44px;
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-control);
-  background: var(--panel-sunken);
-  border: 1px solid var(--hairline);
+  justify-content: center;
+  gap: 3px;
+  height: 76px;
+  padding-inline: var(--space-1);
+  background: transparent;
+  border: 0;
+  overflow: hidden;
 }
 
 .hoot-wave-bar {
   flex: 1;
-  height: 28px;
-  max-width: 8px;
+  height: 66px;
+  min-width: 2px;
+  max-width: 3.5px;
   border-radius: 999px;
   background: var(--hairline-strong);
   transform-origin: center center;
   transition:
-    transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 85ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color var(--duration-fade) var(--ease-out);
+}
+
+@media (max-width: 400px) {
+  .hoot-wave {
+    gap: 2px;
+    height: 66px;
+  }
+
+  .hoot-wave-bar {
+    height: 56px;
+  }
 }
 
 .hoot-wave[data-active='true'] .hoot-wave-bar {
@@ -614,9 +626,62 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-inner);
-  background: var(--panel-sunken);
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+}
+
+.hoot-stepper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hoot-stepper-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.hoot-stepper-circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1;
+  transition:
+    border-color var(--duration-fade) var(--ease-out),
+    background-color var(--duration-fade) var(--ease-out),
+    color var(--duration-fade) var(--ease-out),
+    transform var(--duration-press) var(--ease-out);
+}
+
+.hoot-stepper-btn:active:not(:disabled) .hoot-stepper-circle {
+  transform: scale(0.92);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hoot-stepper-btn:hover:not(:disabled) .hoot-stepper-circle {
+    border-color: var(--hoot-accent);
+    color: var(--hoot-accent);
+    background: var(--hoot-accent-soft);
+  }
 }
 
 .hoot-sub-row-top {
