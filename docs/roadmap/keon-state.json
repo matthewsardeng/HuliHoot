@@ -16,24 +16,24 @@
       "title": "Primary Calm Instrument Surface",
       "status": "done",
       "verifiedAt": "2026-12-14T20:00:44+08:00",
-      "commit": null,
+      "commit": "3ae4db0",
       "notes": "HootShell (useSyncExternalStore via useHootSnapshot, theme persisted), TopBar, ListenInstrument (meter, mic error card, active alert card), TriggerList (native role=switch), RecentAlerts (3 visible + expand, False alarm/Undo). Preview at /src/ui/preview.html (?alerts=1) on MockHootAdapter. 0px overflow + 44px targets at 320px; typecheck/build pass."
     },
     {
       "id": "K3",
       "title": "Progressive Disclosure Sheets (Tuning, Teach Sound, Account & Privacy)",
-      "status": "pending",
-      "verifiedAt": null,
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:08:31+08:00",
       "commit": null,
-      "notes": ""
+      "notes": "Sheet (native dialog, Escape/backdrop close, focus restore, bottom sheet <=680px, reduced-motion fade), TuningSheet (calibrate, room type, per-trigger sensitivity + reset, output mode, test alerts, Diagnostics slot), TeachSoundDialog (2s capture, honest quality copy), AccountPrivacySheet (guest/sign-in, sync consent, export JSON, confirmed deletes, disclaimer). Wired in HootShell; test alert verified end to end in preview."
     },
     {
       "id": "K4",
       "title": "Mobile OLED Desk Standby, Seizure-Safe Alert Glow & Install Guide",
-      "status": "pending",
-      "verifiedAt": null,
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:08:31+08:00",
       "commit": null,
-      "notes": ""
+      "notes": "OledStandby (#000 overlay, wake-lock line, alert takeover, tap/Escape/Exit, focus restore, burn-in drift), AlertEdgeGlow (<=1Hz opacity pulse, static under reduced motion), InstallPrompt (beforeinstallprompt + iOS hint, persisted dismiss). Standby muted ink raised to #8c8b85 for small-text contrast. 0px overflow at 320px verified; 44 tests pass."
     },
     {
       "id": "K5",

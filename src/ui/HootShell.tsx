@@ -1,7 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { HootController, ThemeMode } from '../contracts';
 import '../styles/ui.css';
+import { AccountPrivacySheet } from './components/AccountPrivacySheet';
+import { AlertEdgeGlow } from './components/AlertEdgeGlow';
+import { TeachSoundDialog } from './components/TeachSoundDialog';
+import { TuningSheet } from './components/TuningSheet';
+import { InstallPrompt } from './components/InstallPrompt';
 import { ListenInstrument } from './components/ListenInstrument';
+import { OledStandby } from './components/OledStandby';
 import { RecentAlerts } from './components/RecentAlerts';
 import { TopBar } from './components/TopBar';
 import { TriggerList } from './components/TriggerList';
@@ -30,12 +36,17 @@ interface HootShellProps {
   diagnosticsNode?: ReactNode;
 }
 
-export function HootShell({ controller }: HootShellProps) {
+export function HootShell({ controller, diagnosticsNode }: HootShellProps) {
   const snapshot = useHootSnapshot(controller);
   const { actions } = controller;
   const [storedTheme, setStoredTheme] = useState<ThemeMode | null>(readStoredTheme);
   const theme = storedTheme ?? systemTheme();
-  const [, setPanel] = useState<HootPanel>(null);
+  const [panel, setPanel] = useState<HootPanel>(null);
+  const closePanel = () => setPanel(null);
+
+  useEffect(() => {
+    if (snapshot.standbyActive) setPanel(null);
+  }, [snapshot.standbyActive]);
 
   useEffect(() => {
     applyTheme(storedTheme);
@@ -64,12 +75,24 @@ export function HootShell({ controller }: HootShellProps) {
           <ListenInstrument snapshot={snapshot} actions={actions} />
           <TriggerList snapshot={snapshot} actions={actions} onTeachSound={() => setPanel('teach')} />
           <RecentAlerts snapshot={snapshot} actions={actions} />
+          <InstallPrompt />
         </main>
         <footer className="hoot-muted hoot-small px-2">
           <p className="m-0">Sound is checked on this device and never recorded or uploaded.</p>
           <p className="m-0 mt-1">Hoot helps you notice sounds. It does not replace a smoke or fire alarm.</p>
         </footer>
       </div>
+      <TuningSheet
+        open={panel === 'tuning'}
+        onClose={closePanel}
+        snapshot={snapshot}
+        actions={actions}
+        diagnosticsNode={diagnosticsNode}
+      />
+      <TeachSoundDialog open={panel === 'teach'} onClose={closePanel} snapshot={snapshot} actions={actions} />
+      <AccountPrivacySheet open={panel === 'account'} onClose={closePanel} snapshot={snapshot} actions={actions} />
+      <OledStandby snapshot={snapshot} actions={actions} />
+      <AlertEdgeGlow alert={snapshot.activeAlert} />
     </div>
   );
 }
