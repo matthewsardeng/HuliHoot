@@ -14,10 +14,10 @@
     {
       "id": "M2",
       "title": "Local IndexedDB Persistence + Multi-Modal Alert Dispatcher",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T18:57:30+08:00",
+      "commit": "33f473d",
+      "notes": "pnpm typecheck, vitest (49/49), and vite build PASS; headless Brave verified real IndexedDB reload persistence, zero raw audio fields, 1.5s chime self-mute loop prevention, and 0 uncaught/console errors when Notification/WakeLock/Vibrate are denied or absent."
     },
     {
       "id": "M3",
