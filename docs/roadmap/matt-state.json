@@ -30,10 +30,10 @@
     {
       "id": "M4",
       "title": "Clean Integration Merge (track/keon-ui -> main) & Full Wiring",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:26:02+08:00",
+      "commit": "7ab7931",
+      "notes": "Merged track/matt-core and track/keon-ui into main with zero conflicts; wired HootShell with LiveHootAdapter/?mock=1 MockHootAdapter, React 19 StrictMode ControllerLifecycleGuard, lazy DiagnosticsGate, trimmed src/index.css, and added all 7 PWA icons to vite.config.ts. pnpm typecheck, vitest (11 files, 82/82), vite build (26 precache entries), headless / and /?mock=1 checks, and pnpm verify:model (8/8, 5.8ms avg, 0 external requests, offline reload OK) all PASS."
     },
     {
       "id": "M5",
