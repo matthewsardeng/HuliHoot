@@ -24,7 +24,9 @@ import {
   computeRoomBaseline,
   createDefaultBaseline,
   DSP_BAND_COUNT,
+  DspWindowTracker,
   extractCustomFingerprint,
+  matchCustomFingerprint,
   updateAdaptiveBaseline,
 } from '../audio/dspEngine';
 import { HybridFusionEngine } from '../audio/fusionEngine';
@@ -146,6 +148,7 @@ export function ModelBench() {
   const micRef = useRef<MicStreamManager | null>(null);
   const baselineRef = useRef<RoomBaseline>(createDefaultBaseline(-65));
   const customFpRef = useRef<CustomFingerprint | null>(null);
+  const dspWindowRef = useRef<DspWindowTracker>(new DspWindowTracker(975));
   const dspDoublePulsePendingRef = useRef(false);
 
   // Calibration & custom sound capture buffers
@@ -307,6 +310,9 @@ export function ModelBench() {
           setBaselineInfo(nextBaseline);
           calModeRef.current = { active: false, endAtMs: 0, frames: [] };
           setCalProgress(null);
+          dspWindowRef.current.reset();
+          yamnet.resetRingBuffer();
+          dspDoublePulsePendingRef.current = false;
         }
         if (timestampMs - lastUiPaintRef.current >= 90) {
           lastUiPaintRef.current = timestampMs;
@@ -332,6 +338,11 @@ export function ModelBench() {
           setCustomFp(fp);
           teachModeRef.current = { active: false, endAtMs: 0, label: 'Custom Sound', frames: [] };
           setTeachProgress(null);
+          dspWindowRef.current.reset();
+          yamnet.resetRingBuffer();
+          dspDoublePulsePendingRef.current = false;
+          // Brief 600ms settle mute so trailing echo of the taught sample doesn't immediately trigger
+          fusion.activateSelfMute(timestampMs, 600);
         }
         if (timestampMs - lastUiPaintRef.current >= 90) {
           lastUiPaintRef.current = timestampMs;
@@ -340,8 +351,10 @@ export function ModelBench() {
         return;
       }
 
-      // 3. Normal live monitoring: adaptive baseline + fast DSP double-pulse tracking
+      // 3. Normal live monitoring: adaptive baseline, rolling 975ms DSP window & fast DSP double-pulse
       baselineRef.current = updateAdaptiveBaseline(baselineRef.current, dsp);
+      const frameCustomSim = matchCustomFingerprint(dsp, baselineRef.current, customFpRef.current);
+      dspWindowRef.current.push(dsp, frameCustomSim);
       if (fusion.recordDspImpulse(dsp)) {
         dspDoublePulsePendingRef.current = true;
       }
@@ -352,16 +365,18 @@ export function ModelBench() {
         setBaselineInfo(baselineRef.current);
       }
 
-      // 4. Push into 16 kHz YAMNet ring buffer & classify every ~300ms
+      // 4. Push into 16 kHz YAMNet ring buffer & classify every ~300ms using aligned 975ms DSP window
       const yamnetFrame = yamnet.pushAndMaybeClassify(samples, sampleRate, timestampMs, 300);
       if (yamnetFrame) {
+        const windowSummary = dspWindowRef.current.summarize(timestampMs, dsp);
         const decision = fusion.evaluate({
           nowMs: timestampMs,
-          dsp,
+          dsp: windowSummary.dsp,
           baseline: baselineRef.current,
           yamnet: yamnetFrame,
           customFingerprint: customFpRef.current,
           dspDoublePulseDetected: dspDoublePulsePendingRef.current,
+          customSimilarityOverride: windowSummary.bestCustomSimilarity,
         });
         dspDoublePulsePendingRef.current = false;
         setLiveYamnet(yamnetFrame);
@@ -391,6 +406,8 @@ export function ModelBench() {
     if (micRef.current?.isArmed()) {
       await micRef.current.disarm();
       yamnetRef.current?.resetRingBuffer();
+      dspWindowRef.current.reset();
+      dspDoublePulsePendingRef.current = false;
       calModeRef.current.active = false;
       teachModeRef.current.active = false;
       setCalProgress(null);
@@ -447,8 +464,16 @@ export function ModelBench() {
   };
 
   const handleFalseAlarm = (eventId: string, triggerId: TriggerId) => {
+    const alreadyMarked =
+      (activeAlert?.id === eventId && activeAlert.markedFalseAlarm) ||
+      evidenceLog.some((item) => item.id === eventId && item.markedFalseAlarm);
+    if (alreadyMarked) return;
+
     const nextOffset = fusionRef.current?.recordFalseAlarm(triggerId) ?? 0;
     setThresholdOffsets((prev) => ({ ...prev, [triggerId]: nextOffset }));
+    setActiveAlert((prev) =>
+      prev && prev.id === eventId ? { ...prev, markedFalseAlarm: true } : prev,
+    );
     setEvidenceLog((prev) =>
       prev.map((item) => (item.id === eventId ? { ...item, markedFalseAlarm: true } : item)),
     );
@@ -486,7 +511,15 @@ export function ModelBench() {
       const ctx = new AudioContext();
       try {
         const decoded = await ctx.decodeAudioData(arrBuf);
-        const mono = decoded.getChannelData(0);
+        // Downmix all channels to mono so panned stereo audio is preserved
+        const mono = new Float32Array(decoded.length);
+        const chCount = decoded.numberOfChannels;
+        for (let c = 0; c < chCount; c++) {
+          const chData = decoded.getChannelData(c);
+          for (let i = 0; i < decoded.length; i++) {
+            mono[i] += chData[i] / chCount;
+          }
+        }
         const res = evaluateAudioClipWithModel({
           id: `file-${Date.now()}`,
           label: file.name,
@@ -495,7 +528,7 @@ export function ModelBench() {
           pcm: mono,
           sampleRate: decoded.sampleRate,
           yamnet,
-          baseline: baselineRef.current,
+          baseline: createDefaultBaseline(-65),
           customFingerprint: customFpRef.current,
           enableAttention: true,
         });
@@ -614,12 +647,12 @@ export function ModelBench() {
               onClick={() => void toggleMicArm()}
               disabled={modelState !== 'ready' || micStatus === 'arming'}
               className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#171717] disabled:cursor-not-allowed disabled:opacity-50 ${
-                micStatus === 'armed'
+                micStatus === 'armed' || micStatus === 'recovering'
                   ? 'bg-[#B91C1C] text-white hover:bg-[#991B1B]'
                   : 'bg-[#171717] text-white hover:bg-[#2E2E2E]'
               }`}
             >
-              {micStatus === 'armed' ? (
+              {micStatus === 'armed' || micStatus === 'recovering' ? (
                 <>
                   <MicOff className="h-4 w-4" aria-hidden="true" />
                   Hard-Mute (track.stop)
@@ -660,10 +693,11 @@ export function ModelBench() {
               </div>
               <button
                 type="button"
+                disabled={activeAlert.markedFalseAlarm}
                 onClick={() => handleFalseAlarm(activeAlert.id, activeAlert.triggerId)}
-                className="rounded-lg border border-[#D6D3CB] bg-[#F7F6F2] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:bg-[#ECEAE3]"
+                className="rounded-lg border border-[#D6D3CB] bg-[#F7F6F2] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:bg-[#ECEAE3] disabled:opacity-50"
               >
-                False alarm? (+8% threshold)
+                {activeAlert.markedFalseAlarm ? 'Tuned +8%' : 'False alarm? (+8% threshold)'}
               </button>
             </div>
           )}
@@ -789,7 +823,7 @@ export function ModelBench() {
                 className="inline-flex items-center gap-2 rounded-lg bg-[#171717] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2E2E2E] disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                {selfTestRunning ? 'Running YAMNet WASM…' : 'Run 7-Case Real YAMNet Self-Test'}
+                {selfTestRunning ? 'Running YAMNet WASM…' : 'Run 8-Case Real YAMNet Self-Test'}
               </button>
 
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#D6D3CB] bg-[#F7F6F2] px-3 py-2 text-xs font-semibold text-[#171717] hover:bg-[#ECEAE3]">
@@ -800,7 +834,11 @@ export function ModelBench() {
                   accept="audio/*"
                   className="sr-only"
                   disabled={modelState !== 'ready'}
-                  onChange={(e) => void handleAudioFileUpload(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    const selected = e.target.files?.[0] ?? null;
+                    e.currentTarget.value = '';
+                    void handleAudioFileUpload(selected);
+                  }}
                 />
               </label>
             </div>
@@ -822,7 +860,11 @@ export function ModelBench() {
                 <span className="font-mono text-[#57534E]">
                   Trigger:{' '}
                   <strong className="text-[#171717]">
-                    {fileProbeResult.detectedTriggerId ?? 'None'}
+                    {fileProbeResult.allAlerts.length > 0
+                      ? Array.from(new Set(fileProbeResult.allAlerts.map((a) => a.triggerId))).join(
+                          ', ',
+                        )
+                      : 'None'}
                   </strong>{' '}
                   · SNR +{fileProbeResult.peakSnrDb} dB · {fileProbeResult.latencyMs} ms
                 </span>

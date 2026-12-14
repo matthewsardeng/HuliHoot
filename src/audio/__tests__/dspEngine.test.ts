@@ -6,6 +6,7 @@ import {
   createDefaultBaseline,
   DSP_BAND_COUNT,
   DSP_FFT_SIZE,
+  DspWindowTracker,
   extractCustomFingerprint,
   matchCustomFingerprint,
   updateAdaptiveBaseline,
@@ -183,5 +184,67 @@ describe('dspEngine', () => {
     }
     const resampled441 = resampleTo16k(buf441, 44100);
     expect(Math.abs(resampled441.length - 16000)).toBeLessThanOrEqual(2);
+  });
+
+  it('DspWindowTracker preserves transient knock & short custom sound metrics across a 300ms hop and ages them out after 975ms', () => {
+    const base = createDefaultBaseline(-68);
+    const tracker = new DspWindowTracker(975);
+
+    // 48 kHz brief knock at t=1000ms followed by silence at t=1300ms (when YAMNet hop fires)
+    const knockChunk = generateDoorKnock(0.3, 0.85, 48000).subarray(
+      Math.floor(0.15 * 48000),
+      Math.floor(0.15 * 48000) + DSP_FFT_SIZE,
+    );
+    const silentChunk = generateSilence(0.03, 48000).subarray(0, DSP_FFT_SIZE);
+
+    const knockFrame = analyzePcmFrame(knockChunk, 48000, base, 1000);
+    const silentFrame = analyzePcmFrame(silentChunk, 48000, base, 1300);
+    expect(silentFrame.effectiveSnrDb).toBeLessThan(3);
+
+    tracker.push(knockFrame, 0.94);
+    tracker.push(silentFrame, 0.12);
+
+    const aligned = tracker.summarize(1300, silentFrame);
+    expect(aligned.dsp.effectiveSnrDb).toBeGreaterThan(15);
+    expect(aligned.dsp.crestFactorDb).toBeGreaterThan(8);
+    expect(aligned.bestCustomSimilarity).toBeCloseTo(0.94, 4);
+
+    // Once >975ms elapse, the old knock expires and window returns to quiet room
+    const laterSilent = analyzePcmFrame(silentChunk, 48000, base, 2100);
+    tracker.push(laterSilent, 0.1);
+    const aged = tracker.summarize(2100, laterSilent);
+    expect(aged.dsp.effectiveSnrDb).toBeLessThan(3);
+    expect(aged.bestCustomSimilarity).toBe(0);
+  });
+
+  it('rejects too_noisy custom fingerprints instead of matching broadband room noise', () => {
+    const base = createDefaultBaseline(-68);
+    const fp = {
+      id: 'custom-noisy',
+      label: 'Noisy',
+      createdAtMs: 1000,
+      vector: new Array(DSP_BAND_COUNT).fill(1 / Math.sqrt(DSP_BAND_COUNT)),
+      peakSnrDb: 11,
+      activeFrameCount: 20,
+      quality: 'too_noisy' as const,
+      qualityMessage: 'Background noise too broad',
+    };
+    const frame = analyzePcmFrame(generateFanNoise(0.1, 0.1, YAMNET_SAMPLE_RATE), YAMNET_SAMPLE_RATE, base, 2000);
+    expect(matchCustomFingerprint(frame, base, fp)).toBe(0);
+  });
+
+  it('does not triple-count duplicate low-frequency single-bin bands at 48 kHz in bandSnrDb', () => {
+    const sr = 48000;
+    const base = createDefaultBaseline(-60);
+    // Pure 93.75 Hz tone hits exactly FFT bin 2 (which bands 0, 1, 2 all share at 48 kHz / 1024 FFT)
+    const tone94 = new Float32Array(DSP_FFT_SIZE);
+    for (let i = 0; i < tone94.length; i++) {
+      tone94[i] = 0.25 * Math.sin((2 * Math.PI * 93.75 * i) / sr);
+    }
+    const frame = analyzePcmFrame(tone94, sr, base, 1000);
+    // Single bin excess is ~50 dB, while all other distinct bands are at -100 dB (< floor -70 dB).
+    // If bands 0,1,2 were triple-counted, bandSnrDb would equal ~50 dB; deduplicated it must be ~1/3.
+    const bin2Excess = frame.bandDb[0] - base.bandFloorDb[0];
+    expect(frame.bandSnrDb).toBeLessThan(bin2Excess * 0.65);
   });
 });

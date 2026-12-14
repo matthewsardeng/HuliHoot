@@ -4,6 +4,7 @@ import {
   createDefaultBaseline,
   DSP_FFT_SIZE,
   extractCustomFingerprint,
+  matchCustomFingerprint,
 } from './dspEngine';
 import { HybridFusionEngine } from './fusionEngine';
 import {
@@ -38,6 +39,7 @@ export interface ModelSelfTestCaseResult {
   suppressionReason: string | null;
   topCategories: YamnetCategoryScore[];
   alert: AlertEvent | null;
+  allAlerts: AlertEvent[];
 }
 
 export interface ModelSelfTestSummary {
@@ -130,27 +132,29 @@ export function evaluateAudioClipWithModel(params: {
   const framesPerChunk = Math.max(1, Math.floor(dspFrames.length / chunkCount));
 
   let firedAlert: AlertEvent | null = null;
+  const allAlerts: AlertEvent[] = [];
   let suppressionReason: string | null = null;
   let maxCustomSim = 0;
   let totalLatency = 0;
-  let bestTopCategories: YamnetCategoryScore[] = [];
-  let bestTopScore = -1;
+  let bestTopCategories: YamnetCategoryScore[] = yamnetChunks[0]?.topCategories ?? [];
+  let bestChunkSignalScore = -1;
+  let alertCategoriesCaptured = false;
 
   for (let i = 0; i < yamnetChunks.length; i++) {
     const chunk = yamnetChunks[i];
     totalLatency += chunk.latencyMs;
 
-    if ((chunk.topCategories[0]?.score ?? 0) > bestTopScore) {
-      bestTopScore = chunk.topCategories[0]?.score ?? 0;
-      bestTopCategories = chunk.topCategories;
-    }
-
     const startIdx = Math.min(dspFrames.length - 1, i * framesPerChunk);
     const endIdx = Math.min(dspFrames.length, (i + 1) * framesPerChunk);
     let repDsp = dspFrames[startIdx];
+    let chunkMaxCustomSim = 0;
     for (let k = startIdx; k < endIdx; k++) {
       if (dspFrames[k].effectiveSnrDb > repDsp.effectiveSnrDb) {
         repDsp = dspFrames[k];
+      }
+      if (customFingerprint && dspFrames[k].effectiveSnrDb >= 10) {
+        const sim = matchCustomFingerprint(dspFrames[k], baseline, customFingerprint);
+        if (sim > chunkMaxCustomSim) chunkMaxCustomSim = sim;
       }
     }
 
@@ -161,7 +165,15 @@ export function evaluateAudioClipWithModel(params: {
       yamnet: chunk,
       customFingerprint,
       dspDoublePulseDetected: i === yamnetChunks.length - 1 ? dspDoublePulse : false,
+      customSimilarityOverride: customFingerprint ? chunkMaxCustomSim : undefined,
     });
+
+    const isSilenceTop = chunk.topCategories[0]?.categoryName === 'Silence';
+    const signalRank = (isSilenceTop ? 0 : 100) + repDsp.effectiveSnrDb;
+    if (!alertCategoriesCaptured && signalRank > bestChunkSignalScore && chunk.topCategories.length > 0) {
+      bestChunkSignalScore = signalRank;
+      bestTopCategories = chunk.topCategories;
+    }
 
     if (decision.suppression.active && decision.suppression.reason) {
       suppressionReason = decision.suppression.reason;
@@ -169,16 +181,28 @@ export function evaluateAudioClipWithModel(params: {
     if (decision.customSimilarity > maxCustomSim) {
       maxCustomSim = decision.customSimilarity;
     }
-    if (decision.alert && !firedAlert) {
-      firedAlert = decision.alert;
+    if (decision.alert) {
+      allAlerts.push(decision.alert);
+      if (!firedAlert) {
+        firedAlert = decision.alert;
+        if (chunk.topCategories.length > 0) {
+          bestTopCategories = chunk.topCategories;
+          alertCategoriesCaptured = true;
+        }
+      }
     }
   }
 
   const avgLatencyMs = Number((totalLatency / Math.max(1, yamnetChunks.length)).toFixed(1));
   const detectedTriggerId = firedAlert?.triggerId ?? null;
   const requiresMusicGuard = id === 'music-guard';
+  const hasUnexpectedAlert =
+    expectedTriggerId === null
+      ? allAlerts.length > 0
+      : allAlerts.some((a) => a.triggerId !== expectedTriggerId);
   const passed =
     detectedTriggerId === expectedTriggerId &&
+    !hasUnexpectedAlert &&
     (!requiresMusicGuard || Boolean(suppressionReason?.includes('Background music')));
 
   return {
@@ -197,11 +221,12 @@ export function evaluateAudioClipWithModel(params: {
     suppressionReason,
     topCategories: bestTopCategories,
     alert: firedAlert,
+    allAlerts,
   };
 }
 
 /**
- * Runs the full automated 6-case real-model benchmark through MediaPipe YAMNet WASM
+ * Runs the full automated 8-case real-model benchmark through MediaPipe YAMNet WASM
  * + deterministic DSP + HybridFusionEngine.
  */
 export function runRealModelSelfTest(

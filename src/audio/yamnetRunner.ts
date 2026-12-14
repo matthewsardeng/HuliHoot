@@ -94,6 +94,7 @@ export class YamnetRunner {
   private classifier: AudioClassifier | null = null;
   private initPromise: Promise<YamnetInitInfo> | null = null;
   private initInfo: YamnetInitInfo | null = null;
+  private disposed = false;
 
   // Volatile RAM-only 16 kHz ring buffer (never persisted)
   private ring = new Float32Array(YAMNET_WINDOW_SAMPLES);
@@ -117,6 +118,7 @@ export class YamnetRunner {
       return this.initPromise;
     }
 
+    this.disposed = false;
     this.initPromise = (async () => {
       const t0 = performance.now();
       const fileset = await FilesetResolver.forAudioTasks(LOCAL_WASM_ROOT);
@@ -128,6 +130,11 @@ export class YamnetRunner {
         maxResults: 20,
         scoreThreshold: 0.015,
       });
+
+      if (this.disposed) {
+        classifier.close();
+        throw new Error('YamnetRunner disposed during initialization.');
+      }
 
       this.classifier = classifier;
       const info: YamnetInitInfo = {
@@ -234,6 +241,7 @@ export class YamnetRunner {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.classifier) {
       this.classifier.close();
       this.classifier = null;

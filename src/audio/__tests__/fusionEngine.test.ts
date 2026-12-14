@@ -117,6 +117,46 @@ describe('HybridFusionEngine', () => {
     });
     expect(second.alert?.triggerId).toBe('knock');
     expect(second.alert?.matchedLabel).toBe('DSP Double-Pulse');
+
+    // Realistic hollow wooden door knock (moderate low-mid tilt ~24 dB, sharp crest 14.5 dB) passes,
+    // while pure narrowband piezo beeps (tonality ~62 dB) are rejected by DSP knock impulse detector
+    const engine2 = new HybridFusionEngine();
+    expect(
+      engine2.recordDspImpulse(
+        makeDsp({ timestampMs: 1000, crestFactorDb: 14.5, tonalityDb: 24, effectiveSnrDb: 22 }),
+      ),
+    ).toBe(false);
+    expect(
+      engine2.recordDspImpulse(
+        makeDsp({ timestampMs: 1280, crestFactorDb: 14.2, tonalityDb: 26, effectiveSnrDb: 22 }),
+      ),
+    ).toBe(true);
+
+    const engine3 = new HybridFusionEngine();
+    expect(
+      engine3.recordDspImpulse(
+        makeDsp({ timestampMs: 1000, crestFactorDb: 12, tonalityDb: 62, effectiveSnrDb: 30 }),
+      ),
+    ).toBe(false);
+    expect(
+      engine3.recordDspImpulse(
+        makeDsp({ timestampMs: 1300, crestFactorDb: 12, tonalityDb: 62, effectiveSnrDb: 30 }),
+      ),
+    ).toBe(false);
+
+    // DSP double-pulse fallback must yield to a confident YAMNet Attention (Whistling) match
+    const engine4 = new HybridFusionEngine({
+      enabledTriggers: { knock: true, doorbell: true, alarm: true, attention: true, custom: true },
+    });
+    const whistleRes = engine4.evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ tonalityDb: 52, crestFactorDb: 12, effectiveSnrDb: 30 }),
+      baseline,
+      yamnet: makeYamnet({ Whistling: 0.85 }, 10_000),
+      customFingerprint: null,
+      dspDoublePulseDetected: true,
+    });
+    expect(whistleRes.alert?.triggerId).toBe('attention');
   });
 
   it('tightens confidence thresholds by +0.10 and exposes status badge during background Music', () => {
@@ -310,5 +350,121 @@ describe('HybridFusionEngine', () => {
       customFingerprint: null,
     });
     expect(smokeRes.alert?.triggerId).toBe('alarm');
+  });
+
+  it('never cascades into a false Alarm on subsequent frames of a sustained Telephone/Doorbell ring or when Doorbell is disabled', () => {
+    const dsp = makeDsp({ tonalityDb: 18, effectiveSnrDb: 26 });
+    const ringScores = { Telephone: 0.98, Ringtone: 0.94, Alarm: 0.96 };
+
+    const engine = new HybridFusionEngine();
+    const hop1 = engine.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet(ringScores, 10_000),
+      customFingerprint: null,
+    });
+    expect(hop1.alert?.triggerId).toBe('doorbell');
+
+    // Hop 2 & Hop 3 (300ms and 600ms later while phone is still ringing and doorbell is on cooldown):
+    // generic parent "Alarm" must NOT fire a false Alarm & Beep alert.
+    const hop2 = engine.evaluate({
+      nowMs: 10_300,
+      dsp,
+      baseline,
+      yamnet: makeYamnet(ringScores, 10_300),
+      customFingerprint: null,
+    });
+    const hop3 = engine.evaluate({
+      nowMs: 10_600,
+      dsp,
+      baseline,
+      yamnet: makeYamnet(ringScores, 10_600),
+      customFingerprint: null,
+    });
+    expect(hop2.alert).toBeNull();
+    expect(hop3.alert).toBeNull();
+
+    // Even when Doorbell trigger is explicitly disabled, generic parent Alarm on a Telephone ring must not leak
+    const engineDisabled = new HybridFusionEngine({
+      enabledTriggers: { knock: true, doorbell: false, alarm: true, attention: false, custom: true },
+    });
+    const disabledHop = engineDisabled.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet(ringScores, 10_000),
+      customFingerprint: null,
+    });
+    expect(disabledHop.alert).toBeNull();
+  });
+
+  it('prevents decaying Custom Sound tails from cascading into Doorbell while still allowing real Smoke Alarms to break through', () => {
+    const quietBase = createDefaultBaseline(-68);
+    const teachPcm = generateCustomMugClink(2.0, 0.55, YAMNET_SAMPLE_RATE);
+    const fp = extractCustomFingerprint(
+      analyzeClipDspFrames(teachPcm, YAMNET_SAMPLE_RATE, quietBase, 1000),
+      quietBase,
+      'Mug Clink',
+      3000,
+    );
+    const dsp = makeDsp({ tonalityDb: 18, effectiveSnrDb: 25 });
+    const engine = new HybridFusionEngine();
+
+    // Hop 1: Custom sound wins (priority 90)
+    const hop1 = engine.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline: quietBase,
+      yamnet: makeYamnet({ Ringtone: 0.67, Telephone: 0.59, Alarm: 0.41 }, 10_000),
+      customFingerprint: fp,
+      customSimilarityOverride: 0.96,
+    });
+    expect(hop1.alert?.triggerId).toBe('custom');
+
+    // Hop 2 (300ms later): custom is on cooldown; decaying tail must NOT trigger false doorbell
+    const hop2 = engine.evaluate({
+      nowMs: 10_300,
+      dsp,
+      baseline: quietBase,
+      yamnet: makeYamnet({ Ringtone: 0.67, Telephone: 0.59, Alarm: 0.41 }, 10_300),
+      customFingerprint: fp,
+      customSimilarityOverride: 0.92,
+    });
+    expect(hop2.alert).toBeNull();
+
+    // Hop 3 (600ms later): real safety Smoke Detector alarm MUST break through refractory immediately
+    const hop3 = engine.evaluate({
+      nowMs: 10_600,
+      dsp,
+      baseline: quietBase,
+      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.78, Alarm: 0.85 }, 10_600),
+      customFingerprint: fp,
+      customSimilarityOverride: 0.1,
+    });
+    expect(hop3.alert?.triggerId).toBe('alarm');
+  });
+
+  it('refuses too_noisy custom fingerprints with clear guidance', () => {
+    const engine = new HybridFusionEngine();
+    const noisyFp = {
+      id: 'custom-noisy',
+      label: 'Bad Sample',
+      createdAtMs: 1000,
+      vector: new Array(DSP_BAND_COUNT).fill(1 / Math.sqrt(DSP_BAND_COUNT)),
+      peakSnrDb: 10,
+      activeFrameCount: 12,
+      quality: 'too_noisy' as const,
+      qualityMessage: 'Background noise too broad',
+    };
+    const res = engine.evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ effectiveSnrDb: 20 }),
+      baseline,
+      yamnet: makeYamnet({ Silence: 0.8 }),
+      customFingerprint: noisyFp,
+    });
+    expect(res.alert).toBeNull();
+    expect(res.evaluations.custom.reason).toContain('too noisy');
   });
 });

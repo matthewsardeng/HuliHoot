@@ -141,34 +141,33 @@ export function generateDoorbellChime(
   return clampPcm(out);
 }
 
-/** Crisp double hand-clap bursts (broadband mid-high formant transient). */
-export function generateClap(
+/** Gliding human attention whistle (1.85–2.4 kHz) for opt-in Attention trigger testing. */
+export function generateAttentionWhistle(
   durationSec = 1.6,
-  amplitude = 0.72,
+  amplitude = 0.45,
   sampleRate = YAMNET_SAMPLE_RATE,
 ): Float32Array {
   const len = Math.floor(durationSec * sampleRate);
   const out = generateSilence(durationSec, sampleRate);
   const rng = createRng(404);
-  const clapTimes = [0.25, 0.62, 0.98];
+  let phase = 0;
 
-  for (const clapSec of clapTimes) {
-    const start = Math.floor(clapSec * sampleRate);
-    const dur = Math.floor(0.14 * sampleRate);
-    let bp1 = 0;
-    let bp2 = 0;
-    for (let k = 0; k < dur && start + k < len; k++) {
-      const dt = k / sampleRate;
-      // Double micro-slap envelope typical of real hand claps
-      const env =
-        Math.exp(-dt * 42) + 0.55 * (dt > 0.011 ? Math.exp(-(dt - 0.011) * 55) : 0);
-      const white = rng() * 2 - 1;
-      // Simple 1.1 kHz bandpass approximation
-      bp1 += 0.35 * (white - bp1);
-      bp2 += 0.12 * (bp1 - bp2);
-      const band = bp1 - bp2;
-      out[start + k] += band * 2.2 * env * amplitude;
+  for (let i = 0; i < len; i++) {
+    const t = i / sampleRate;
+    let env = 0;
+    let freq = 1900;
+    if (t > 0.2 && t < 0.7) {
+      const p = (t - 0.2) / 0.5;
+      env = Math.sin(Math.PI * p);
+      freq = 1850 + 550 * p;
+    } else if (t > 0.85 && t < 1.35) {
+      const p = (t - 0.85) / 0.5;
+      env = Math.sin(Math.PI * p);
+      freq = 2350 - 300 * p;
     }
+    phase += (2 * Math.PI * freq) / sampleRate;
+    const breath = (rng() * 2 - 1) * 0.008 * env;
+    out[i] += Math.sin(phase) * env * amplitude + breath;
   }
   return clampPcm(out);
 }
@@ -303,6 +302,14 @@ export const MODEL_SELF_TEST_FIXTURES: SelfTestFixture[] = [
     expectedOutcome: 'Detects Doorbell & Ring',
     expectedTriggerId: 'doorbell',
     generate: () => generateDoorbellChime(2.0, 0.58),
+  },
+  {
+    id: 'attention-whistle',
+    label: 'Attention Whistle (Opt-In)',
+    description: 'Gliding human attention whistle burst',
+    expectedOutcome: 'Detects Clap / Call (Whistling)',
+    expectedTriggerId: 'attention',
+    generate: () => generateAttentionWhistle(1.6, 0.45),
   },
   {
     id: 'custom-mug-clink',

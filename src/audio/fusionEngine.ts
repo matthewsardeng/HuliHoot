@@ -138,6 +138,7 @@ const SPECIFIC_ALARM_CLASSES: readonly string[] = [
 export const SELF_MUTE_DURATION_MS = 1500;
 export const FALSE_ALARM_BUMP = 0.08;
 export const MAX_THRESHOLD_OFFSET = 0.35;
+export const CROSS_TRIGGER_REFRACTORY_MS = 1200;
 const SUPPRESSION_BOOST = 0.1;
 
 export interface FusionConfig {
@@ -174,6 +175,7 @@ export function createDefaultFusionConfig(): FusionConfig {
 export class HybridFusionEngine {
   private config: FusionConfig;
   private lastFiredMs: Partial<Record<TriggerId, number>> = {};
+  private lastGlobalAlertMs: number | null = null;
   private selfMuteUntilMs = 0;
   private alarmConsecutiveCount = 0;
   private lastTransientImpulseMs: number | null = null;
@@ -231,6 +233,7 @@ export class HybridFusionEngine {
 
   resetState(): void {
     this.lastFiredMs = {};
+    this.lastGlobalAlertMs = null;
     this.selfMuteUntilMs = 0;
     this.alarmConsecutiveCount = 0;
     this.lastTransientImpulseMs = null;
@@ -247,7 +250,7 @@ export class HybridFusionEngine {
       !dsp.isClipping &&
       dsp.effectiveSnrDb >= preset.minSnrDb + 4 &&
       dsp.crestFactorDb >= 10 &&
-      dsp.tonalityDb < 20;
+      dsp.tonalityDb < 34;
 
     if (!isSharpPulse) {
       return false;
@@ -296,8 +299,9 @@ export class HybridFusionEngine {
   private getBuiltInScore(
     triggerId: BuiltInTriggerId,
     scoresByLabel: Record<string, number>,
+    labelOverride?: readonly string[],
   ): { score: number; matchedLabel: string } {
-    const labels = CURATED_YAMNET_MAP[triggerId];
+    const labels = labelOverride ?? CURATED_YAMNET_MAP[triggerId];
     let bestScore = 0;
     let bestLabel = labels[0];
     let secondBest = 0;
@@ -325,13 +329,26 @@ export class HybridFusionEngine {
     yamnet: YamnetFrame;
     customFingerprint: CustomFingerprint | null;
     dspDoublePulseDetected?: boolean;
+    customSimilarityOverride?: number;
   }): FusionDecision {
-    const { nowMs, dsp, baseline, yamnet, customFingerprint, dspDoublePulseDetected } = params;
+    const {
+      nowMs,
+      dsp,
+      baseline,
+      yamnet,
+      customFingerprint,
+      dspDoublePulseDetected,
+      customSimilarityOverride,
+    } = params;
     const preset = ENVIRONMENT_PRESETS[this.config.presetId];
     const suppression = this.evaluateSuppression(yamnet);
     const selfMuted = nowMs < this.selfMuteUntilMs;
     const overloadWarning = dsp.isClipping;
-    const customSimilarity = matchCustomFingerprint(dsp, baseline, customFingerprint);
+    const computedCustomSim = matchCustomFingerprint(dsp, baseline, customFingerprint);
+    const customSimilarity =
+      customSimilarityOverride !== undefined
+        ? Math.max(computedCustomSim, customSimilarityOverride)
+        : computedCustomSim;
 
     const minSnr = preset.minSnrDb + (suppression.active ? 2 : 0);
     const snrPassed = dsp.effectiveSnrDb >= minSnr;
@@ -350,10 +367,23 @@ export class HybridFusionEngine {
       return prev === undefined || nowMs - prev >= TRIGGER_META[id].cooldownMs;
     };
 
+    const doorbellRaw = this.getBuiltInScore('doorbell', yamnet.scoresByLabel);
+    const specificAlarmPeak = SPECIFIC_ALARM_CLASSES.reduce(
+      (max, lbl) => Math.max(max, yamnet.scoresByLabel[lbl] ?? 0),
+      0,
+    );
+
     // 1. Alarm & Beep (highest safety priority: 2 consecutive >= thresh OR 1 strong >= 0.65)
     {
       const id: TriggerId = 'alarm';
-      const { score, matchedLabel } = this.getBuiltInScore(id, yamnet.scoresByLabel);
+      // Exclude generic AudioSet parent "Alarm" when a specific Doorbell/Telephone/Ringtone
+      // child class explains it and no specific safety/appliance alarm subclass is active.
+      const ignoreGenericParentAlarm = doorbellRaw.score >= 0.35 && specificAlarmPeak < 0.25;
+      const { score, matchedLabel } = this.getBuiltInScore(
+        id,
+        yamnet.scoresByLabel,
+        ignoreGenericParentAlarm ? SPECIFIC_ALARM_CLASSES : undefined,
+      );
       const effectiveThreshold = Math.min(
         0.95,
         TRIGGER_META.alarm.baseThreshold +
@@ -397,11 +427,7 @@ export class HybridFusionEngine {
       };
 
       if (confirmed && checkCooldown('alarm')) {
-        const specificAlarmPeak = SPECIFIC_ALARM_CLASSES.reduce(
-          (max, lbl) => Math.max(max, yamnet.scoresByLabel[lbl] ?? 0),
-          0,
-        );
-        // Specific alarm subclasses retain top priority (100); generic parent "Alarm"
+        // Specific alarm subclasses retain top safety priority (100); generic parent "Alarm"
         // yields to specific child triggers (e.g. Doorbell / Telephone / Ringtone at 85)
         const alarmPriority = specificAlarmPeak >= 0.25 ? 100 : 78;
         candidates.push({
@@ -433,12 +459,15 @@ export class HybridFusionEngine {
         transientSupport &&
         score >= effectiveThreshold;
 
-      // DSP double-pulse fallback only when background music/speech suppression is inactive
-      const pulseDetected = Boolean(dspDoublePulseDetected) || this.recordDspImpulse(dsp);
+      // DSP double-pulse fallback only when background music/speech suppression is inactive.
+      // Only invoke recordDspImpulse here if caller did not pre-track impulses per audio frame.
+      const pulseDetected =
+        dspDoublePulseDetected !== undefined ? dspDoublePulseDetected : this.recordDspImpulse(dsp);
       const dspFallbackConfirmed =
         this.config.enabledTriggers.knock &&
         !suppression.active &&
         pulseDetected &&
+        dsp.tonalityDb < 36 &&
         dsp.effectiveSnrDb >= minSnr + 4 &&
         this.config.thresholdOffsets.knock < 0.24;
 
@@ -466,15 +495,16 @@ export class HybridFusionEngine {
           confidence,
           matchedLabel: sourceLabel,
           explanation: `${TRIGGER_META.knock.label} (${sourceLabel}) • +${dsp.effectiveSnrDb.toFixed(0)} dB above floor • ${Math.round(confidence * 100)}%`,
-          priority: 80,
+          // Confident YAMNet knock takes priority 80; DSP-only fallback yields (50) to
+          // confident YAMNet classifications like Attention (60), Doorbell (85), Alarm (100).
+          priority: yamnetConfirmed ? 80 : 50,
         });
       }
     }
 
     // 3. Doorbell & Ring
     {
-      const id: TriggerId = 'doorbell';
-      const { score, matchedLabel } = this.getBuiltInScore(id, yamnet.scoresByLabel);
+      const { score, matchedLabel } = doorbellRaw;
       const effectiveThreshold = Math.min(
         0.95,
         TRIGGER_META.doorbell.baseThreshold +
@@ -567,9 +597,7 @@ export class HybridFusionEngine {
       const customSnrMin = Math.max(10, minSnr);
       const customSnrPassed = dsp.effectiveSnrDb >= customSnrMin;
       const hasValidFingerprint =
-        customFingerprint !== null &&
-        customFingerprint.quality !== 'too_quiet' &&
-        customFingerprint.quality !== 'too_short';
+        customFingerprint !== null && customFingerprint.quality === 'good';
 
       const confirmed =
         this.config.enabledTriggers.custom &&
@@ -582,15 +610,19 @@ export class HybridFusionEngine {
         rawScore: customSimilarity,
         effectiveThreshold,
         passed: confirmed,
-        reason: !hasValidFingerprint
+        reason: !customFingerprint
           ? 'Not taught yet'
-          : !this.config.enabledTriggers.custom
-            ? 'Disabled'
-            : !customSnrPassed
-              ? `Below +${customSnrMin} dB SNR gate`
-              : confirmed
-                ? `${customFingerprint.label} (${Math.round(customSimilarity * 100)}% match)`
-                : 'Below similarity threshold',
+          : customFingerprint.quality === 'too_noisy'
+            ? 'Sample too noisy — re-teach'
+            : !hasValidFingerprint
+              ? 'Not taught yet'
+              : !this.config.enabledTriggers.custom
+                ? 'Disabled'
+                : !customSnrPassed
+                  ? `Below +${customSnrMin} dB SNR gate`
+                  : confirmed
+                    ? `${customFingerprint.label} (${Math.round(customSimilarity * 100)}% match)`
+                    : 'Below similarity threshold',
       };
 
       if (confirmed && checkCooldown('custom') && customFingerprint) {
@@ -608,23 +640,31 @@ export class HybridFusionEngine {
     if (!selfMuted && candidates.length > 0) {
       candidates.sort((a, b) => b.priority - a.priority || b.confidence - a.confidence);
       const winner = candidates[0];
-      this.lastFiredMs[winner.triggerId] = nowMs;
-      this.eventSeq += 1;
+      const inGlobalRefractory =
+        this.lastGlobalAlertMs !== null &&
+        nowMs - this.lastGlobalAlertMs < CROSS_TRIGGER_REFRACTORY_MS;
+      // Specific safety alarms (priority 100) always break through the brief cross-trigger
+      // refractory window; lower-priority triggers wait so decaying tails never cascade.
+      if (!inGlobalRefractory || winner.priority >= 100) {
+        this.lastFiredMs[winner.triggerId] = nowMs;
+        this.lastGlobalAlertMs = nowMs;
+        this.eventSeq += 1;
 
-      alert = {
-        id: `evt-${nowMs}-${this.eventSeq}`,
-        triggerId: winner.triggerId,
-        label:
-          winner.triggerId === 'custom' && customFingerprint
-            ? customFingerprint.label
-            : TRIGGER_META[winner.triggerId].label,
-        timestampMs: nowMs,
-        confidence: winner.confidence,
-        snrDb: dsp.effectiveSnrDb,
-        latencyMs: yamnet.latencyMs,
-        matchedLabel: winner.matchedLabel,
-        explanation: winner.explanation,
-      };
+        alert = {
+          id: `evt-${nowMs}-${this.eventSeq}`,
+          triggerId: winner.triggerId,
+          label:
+            winner.triggerId === 'custom' && customFingerprint
+              ? customFingerprint.label
+              : TRIGGER_META[winner.triggerId].label,
+          timestampMs: nowMs,
+          confidence: winner.confidence,
+          snrDb: dsp.effectiveSnrDb,
+          latencyMs: yamnet.latencyMs,
+          matchedLabel: winner.matchedLabel,
+          explanation: winner.explanation,
+        };
+      }
     }
 
     return {

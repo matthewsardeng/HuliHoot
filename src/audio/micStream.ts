@@ -75,9 +75,11 @@ export class MicStreamManager {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
+  private silentGain: GainNode | null = null;
   private workletBlobUrl: string | null = null;
   private armed = false;
   private recovering = false;
+  private sessionId = 0;
   private activeDeviceLabel = '';
 
   constructor(callbacks: MicStreamCallbacks) {
@@ -98,22 +100,27 @@ export class MicStreamManager {
 
   private handleDeviceChange = (): void => {
     if (!this.armed || this.recovering) return;
+    const expectedSession = this.sessionId;
     this.recovering = true;
     this.callbacks.onStatusChange?.('recovering');
 
     void (async () => {
       try {
         await this.teardownAudioGraph();
-        await this.openRawStream();
-        if (this.armed) {
+        if (this.sessionId !== expectedSession) return;
+        await this.openRawStream(expectedSession);
+        if (this.sessionId === expectedSession && this.armed) {
           this.callbacks.onStatusChange?.('armed');
         }
       } catch (err) {
+        if (this.sessionId !== expectedSession) return;
         this.armed = false;
         this.callbacks.onStatusChange?.('error');
         this.callbacks.onError?.(classifyMicError(err));
       } finally {
-        this.recovering = false;
+        if (this.sessionId === expectedSession) {
+          this.recovering = false;
+        }
       }
     })();
   };
@@ -131,14 +138,20 @@ export class MicStreamManager {
       throw new Error(err.message);
     }
 
+    const expectedSession = ++this.sessionId;
     this.callbacks.onStatusChange?.('arming');
     try {
-      await this.openRawStream();
+      await this.openRawStream(expectedSession);
+      if (this.sessionId !== expectedSession) {
+        await this.teardownAudioGraph();
+        return;
+      }
       this.armed = true;
       navigator.mediaDevices.addEventListener('devicechange', this.handleDeviceChange);
       this.callbacks.onStatusChange?.('armed');
     } catch (err) {
       await this.teardownAudioGraph();
+      if (this.sessionId !== expectedSession) return;
       this.armed = false;
       const micErr = classifyMicError(err);
       this.callbacks.onStatusChange?.('error');
@@ -152,6 +165,7 @@ export class MicStreamManager {
    * microphone indicator light turns completely off and closes AudioContext.
    */
   async disarm(): Promise<void> {
+    this.sessionId += 1;
     this.armed = false;
     this.recovering = false;
     if (navigator.mediaDevices) {
@@ -162,7 +176,7 @@ export class MicStreamManager {
     this.callbacks.onStatusChange?.('idle');
   }
 
-  private async openRawStream(): Promise<void> {
+  private async openRawStream(expectedSession: number): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: false,
@@ -173,26 +187,38 @@ export class MicStreamManager {
       video: false,
     });
 
+    if (this.sessionId !== expectedSession) {
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      return;
+    }
+
     const track = stream.getAudioTracks()[0];
     this.activeDeviceLabel = track?.label || 'Default Microphone';
     this.callbacks.onDeviceChange?.(this.activeDeviceLabel);
 
     if (track) {
       track.addEventListener('ended', () => {
-        if (this.armed) {
+        if (this.armed && this.sessionId === expectedSession) {
           this.handleDeviceChange();
         }
       });
     }
 
     const audioCtx = new AudioContext();
+    this.stream = stream;
+    this.audioCtx = audioCtx;
+
     if (audioCtx.state === 'suspended') {
       await audioCtx.resume();
     }
+    if (this.sessionId !== expectedSession) {
+      await this.teardownAudioGraph();
+      return;
+    }
 
     const sourceNode = audioCtx.createMediaStreamSource(stream);
-    this.stream = stream;
-    this.audioCtx = audioCtx;
     this.sourceNode = sourceNode;
 
     // Prefer AudioWorklet (off-main-thread ring buffering) with clean ScriptProcessor fallback
@@ -203,26 +229,35 @@ export class MicStreamManager {
         this.workletBlobUrl = blobUrl;
         await audioCtx.audioWorklet.addModule(blobUrl);
 
+        if (this.sessionId !== expectedSession) {
+          await this.teardownAudioGraph();
+          return;
+        }
+
         const workletNode = new AudioWorkletNode(audioCtx, 'hoot-pcm-capture', {
           numberOfInputs: 1,
           numberOfOutputs: 0,
           channelCount: 1,
         });
         workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
-          if (!this.armed) return;
+          if (!this.armed || this.sessionId !== expectedSession) return;
           this.callbacks.onPcmChunk(event.data, audioCtx.sampleRate, performance.now());
         };
         sourceNode.connect(workletNode);
         this.workletNode = workletNode;
         return;
       } catch {
+        if (this.sessionId !== expectedSession) {
+          await this.teardownAudioGraph();
+          return;
+        }
         // Fallback below if CSP or mobile WebView blocks blob worklet URL
       }
     }
 
     const scriptNode = audioCtx.createScriptProcessor(1024, 1, 1);
     scriptNode.onaudioprocess = (event) => {
-      if (!this.armed) return;
+      if (!this.armed || this.sessionId !== expectedSession) return;
       const input = event.inputBuffer.getChannelData(0);
       this.callbacks.onPcmChunk(new Float32Array(input), audioCtx.sampleRate, performance.now());
     };
@@ -233,6 +268,7 @@ export class MicStreamManager {
     scriptNode.connect(silentGain);
     silentGain.connect(audioCtx.destination);
     this.scriptNode = scriptNode;
+    this.silentGain = silentGain;
   }
 
   private async teardownAudioGraph(): Promise<void> {
@@ -245,6 +281,10 @@ export class MicStreamManager {
       this.scriptNode.onaudioprocess = null;
       this.scriptNode.disconnect();
       this.scriptNode = null;
+    }
+    if (this.silentGain) {
+      this.silentGain.disconnect();
+      this.silentGain = null;
     }
     if (this.sourceNode) {
       this.sourceNode.disconnect();

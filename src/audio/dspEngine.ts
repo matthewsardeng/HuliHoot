@@ -13,6 +13,8 @@ const MIN_DB = -100;
 
 /** Precomputed Hann window cache keyed by frame length. */
 const hannCache = new Map<number, Float32Array>();
+/** Precomputed 32-band bin edge cache keyed by sampleRate:fftSize. */
+const bandEdgeCache = new Map<string, Int32Array>();
 
 function getHannWindow(size: number): Float32Array {
   let win = hannCache.get(size);
@@ -82,8 +84,12 @@ export function fftRadix2(real: Float32Array, imag: Float32Array): void {
   }
 }
 
-/** Computes bin index edges for 32 log-spaced bands between 80 Hz and 7600 Hz. */
+/** Computes (and caches) bin index edges for 32 log-spaced bands between 80 Hz and 7600 Hz. */
 function computeBandBinEdges(sampleRate: number, fftSize: number): Int32Array {
+  const key = `${sampleRate}:${fftSize}`;
+  const cached = bandEdgeCache.get(key);
+  if (cached) return cached;
+
   const nyquist = sampleRate / 2;
   const maxFreq = Math.min(DSP_MAX_FREQ_HZ, nyquist * 0.96);
   const minFreq = Math.min(DSP_MIN_FREQ_HZ, maxFreq * 0.25);
@@ -96,6 +102,7 @@ function computeBandBinEdges(sampleRate: number, fftSize: number): Int32Array {
     const bin = Math.round((freq / nyquist) * halfBins);
     edges[b] = Math.max(1, Math.min(halfBins, bin));
   }
+  bandEdgeCache.set(key, edges);
   return edges;
 }
 
@@ -181,11 +188,21 @@ export function analyzePcmFrame(
   const maxBandDb = sortedBands[DSP_BAND_COUNT - 1];
   const tonalityDb = Math.max(0, maxBandDb - medianBandDb);
 
-  // Per-band excess SNR: average of top 3 excess bands above calibrated floor
+  // Per-band excess SNR: average of top 3 excess bands from DISTINCT FFT bin ranges
+  // so low-frequency duplicate single-bin bands at 48 kHz cannot triple-count a single rumble bin.
   let top1 = -100;
   let top2 = -100;
   let top3 = -100;
+  let prevStart = -1;
+  let prevEnd = -1;
   for (let b = 0; b < DSP_BAND_COUNT; b++) {
+    const start = edges[b];
+    const end = Math.max(start + 1, edges[b + 1]);
+    if (start === prevStart && end === prevEnd) {
+      continue;
+    }
+    prevStart = start;
+    prevEnd = end;
     const excess = bandDb[b] - baseline.bandFloorDb[b];
     if (excess > top1) {
       top3 = top2;
@@ -426,9 +443,111 @@ export function matchCustomFingerprint(
   baseline: RoomBaseline,
   fingerprint: CustomFingerprint | null,
 ): number {
-  if (!fingerprint || fingerprint.quality === 'too_quiet' || fingerprint.quality === 'too_short') {
+  if (!fingerprint || fingerprint.quality !== 'good') {
     return 0;
   }
   const frameVec = computeExcessBandVector(frame.bandDb, baseline);
   return cosineSimilarity(frameVec, fingerprint.vector);
+}
+
+export interface DspWindowSummary {
+  dsp: DspFrameMetrics;
+  bestCustomSimilarity: number;
+}
+
+/**
+ * Aligns fast (~21ms at 48 kHz) DSP frames with YAMNet's slower 0.975s receptive field
+ * so brief door knocks, pulsing beeps, and short custom sounds occurring between 300ms
+ * YAMNet hops retain their peak SNR, crest factor, tonality, and custom match score.
+ */
+export class DspWindowTracker {
+  private readonly windowMs: number;
+  private entries: Array<{ frame: DspFrameMetrics; customSimilarity: number }> = [];
+
+  constructor(windowMs = 975) {
+    this.windowMs = windowMs;
+  }
+
+  push(frame: DspFrameMetrics, customSimilarity = 0): void {
+    this.entries.push({ frame, customSimilarity });
+    this.prune(frame.timestampMs);
+  }
+
+  reset(): void {
+    this.entries = [];
+  }
+
+  summarize(nowMs: number, fallbackFrame: DspFrameMetrics): DspWindowSummary {
+    this.prune(nowMs);
+    if (this.entries.length === 0) {
+      return { dsp: fallbackFrame, bestCustomSimilarity: 0 };
+    }
+
+    let maxRmsDb = -100;
+    let maxPeak = 0;
+    let maxRmsSnrDb = 0;
+    let maxBandSnrDb = 0;
+    let maxEffectiveSnrDb = 0;
+    let peakActiveCrest = -1;
+    let peakActiveTonality = -1;
+    let hasRecentClipping = false;
+    let peakSnrEntry = this.entries[0];
+    let bestCustomEntry: { frame: DspFrameMetrics; customSimilarity: number } | null = null;
+
+    const clipCutoffMs = nowMs - 350;
+    for (const entry of this.entries) {
+      const f = entry.frame;
+      if (f.rmsDb > maxRmsDb) maxRmsDb = f.rmsDb;
+      if (f.peak > maxPeak) maxPeak = f.peak;
+      if (f.rmsSnrDb > maxRmsSnrDb) maxRmsSnrDb = f.rmsSnrDb;
+      if (f.bandSnrDb > maxBandSnrDb) maxBandSnrDb = f.bandSnrDb;
+      if (f.effectiveSnrDb > maxEffectiveSnrDb) {
+        maxEffectiveSnrDb = f.effectiveSnrDb;
+        peakSnrEntry = entry;
+      }
+      if (f.isClipping && f.timestampMs >= clipCutoffMs) {
+        hasRecentClipping = true;
+      }
+      if (f.effectiveSnrDb >= 6) {
+        if (f.crestFactorDb > peakActiveCrest) peakActiveCrest = f.crestFactorDb;
+        if (f.tonalityDb > peakActiveTonality) peakActiveTonality = f.tonalityDb;
+      }
+      if (
+        f.effectiveSnrDb >= 10 &&
+        entry.customSimilarity > (bestCustomEntry?.customSimilarity ?? 0)
+      ) {
+        bestCustomEntry = entry;
+      }
+    }
+
+    const repBandDb = bestCustomEntry ? bestCustomEntry.frame.bandDb : peakSnrEntry.frame.bandDb;
+
+    return {
+      dsp: {
+        timestampMs: nowMs,
+        rmsDb: maxRmsDb,
+        peak: maxPeak,
+        isClipping: hasRecentClipping,
+        crestFactorDb: peakActiveCrest >= 0 ? peakActiveCrest : fallbackFrame.crestFactorDb,
+        tonalityDb: peakActiveTonality >= 0 ? peakActiveTonality : fallbackFrame.tonalityDb,
+        bandDb: repBandDb,
+        rmsSnrDb: maxRmsSnrDb,
+        bandSnrDb: maxBandSnrDb,
+        effectiveSnrDb: maxEffectiveSnrDb,
+        floorRmsDb: fallbackFrame.floorRmsDb,
+      },
+      bestCustomSimilarity: bestCustomEntry?.customSimilarity ?? 0,
+    };
+  }
+
+  private prune(nowMs: number): void {
+    const cutoff = nowMs - this.windowMs;
+    let keepFrom = 0;
+    while (keepFrom < this.entries.length && this.entries[keepFrom].frame.timestampMs < cutoff) {
+      keepFrom++;
+    }
+    if (keepFrom > 0) {
+      this.entries = this.entries.slice(keepFrom);
+    }
+  }
 }
