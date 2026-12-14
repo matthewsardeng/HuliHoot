@@ -117,7 +117,6 @@ export function evaluateAudioClipWithModel(params: {
   const dspFrames = analyzeClipDspFrames(pcm, sampleRate, baseline, 10_000);
   const yamnetChunks = yamnet.classifyChunks(pcm, sampleRate, 10_000);
 
-  let dspDoublePulse = false;
   let peakSnrDb = 0;
   let peakCrestDb = 0;
   let peakTonalityDb = 0;
@@ -126,9 +125,6 @@ export function evaluateAudioClipWithModel(params: {
     if (frame.effectiveSnrDb > peakSnrDb) peakSnrDb = frame.effectiveSnrDb;
     if (frame.crestFactorDb > peakCrestDb) peakCrestDb = frame.crestFactorDb;
     if (frame.tonalityDb > peakTonalityDb) peakTonalityDb = frame.tonalityDb;
-    if (fusion.recordDspImpulse(frame)) {
-      dspDoublePulse = true;
-    }
   }
 
   // Pick the most energetic DSP frame for each YAMNet chunk window
@@ -152,7 +148,11 @@ export function evaluateAudioClipWithModel(params: {
     const endIdx = Math.min(dspFrames.length, (i + 1) * framesPerChunk);
     let repDsp = dspFrames[startIdx];
     let chunkMaxCustomSim = 0;
+    let chunkPulse = false;
     for (let k = startIdx; k < endIdx; k++) {
+      if (fusion.recordDspImpulse(dspFrames[k])) {
+        chunkPulse = true;
+      }
       if (dspFrames[k].effectiveSnrDb > repDsp.effectiveSnrDb) {
         repDsp = dspFrames[k];
       }
@@ -168,7 +168,7 @@ export function evaluateAudioClipWithModel(params: {
       baseline,
       yamnet: chunk,
       customFingerprints: customFingerprint ? [customFingerprint] : [],
-      dspDoublePulseDetected: i === yamnetChunks.length - 1 ? dspDoublePulse : false,
+      dspDoublePulseDetected: chunkPulse,
       customSimilarityOverride: customFingerprint ? chunkMaxCustomSim : undefined,
     });
 

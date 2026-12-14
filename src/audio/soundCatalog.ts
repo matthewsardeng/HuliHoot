@@ -259,7 +259,7 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     description: 'Door knocks, loud thuds, and slams, with strict acoustic checks.',
     yamnetLabels: ['Knock', 'Thump, thud', 'Slam'],
     defaultEnabled: false,
-    baseThreshold: 0.62,
+    baseThreshold: 0.55,
     strongSingle: 0.76,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 80,

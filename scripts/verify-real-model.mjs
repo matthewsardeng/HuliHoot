@@ -706,7 +706,8 @@ try {
     benchUrl: BENCH_URL,
     wavPath: knockWav,
     profileDir: join(tempProfile, 'mic-knock-profile'),
-    waitMs: 3800,
+    // The first loop lands in the 2s room warmup; wait for the second loop.
+    waitMs: 6500,
     enableTriggers: ['knock'],
   });
   const liveRing = await runLiveMicProbe({
