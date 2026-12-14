@@ -38,7 +38,7 @@ export function ProfileBar({ snapshot, actions }: ProfileBarProps) {
 
   return (
     <section aria-label="Listening profiles" className="min-w-0">
-      <div className="hoot-profile-rail" role="group" aria-label="Switch listening profile">
+      <div className="hoot-profile-rail hoot-profile-rail-single" role="group" aria-label="Switch listening profile">
         {profiles.map((profile) => {
           const active = profile.id === activeProfileId;
           return (
@@ -49,12 +49,14 @@ export function ProfileBar({ snapshot, actions }: ProfileBarProps) {
                 aria-pressed={active}
                 onClick={() => actions.selectProfile(profile.id)}
               >
-                <HootIcon
-                  name={getIconForProfile(profile.icon)}
-                  size={17}
-                  jiggle
-                  style={{ color: active ? 'currentColor' : 'var(--hoot-accent)' }}
-                />
+                <span className="hoot-profile-chip-icon inline-flex" aria-hidden="true">
+                  <HootIcon
+                    name={getIconForProfile(profile.icon)}
+                    size={17}
+                    jiggle
+                    style={{ color: active ? 'currentColor' : 'var(--hoot-accent)' }}
+                  />
+                </span>
                 <span>{profile.name}</span>
               </button>
               {!profile.builtIn ? (
@@ -77,7 +79,9 @@ export function ProfileBar({ snapshot, actions }: ProfileBarProps) {
           aria-expanded={adding}
           onClick={() => setAdding((v) => !v)}
         >
-          <HootIcon name="plus" size={16} jiggle style={{ color: 'var(--hoot-accent)' }} />
+          <span className="hoot-profile-chip-icon inline-flex" aria-hidden="true">
+            <HootIcon name="plus" size={16} jiggle style={{ color: 'var(--hoot-accent)' }} />
+          </span>
           <span>Save</span>
         </button>
       </div>

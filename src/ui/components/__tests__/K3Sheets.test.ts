@@ -317,8 +317,8 @@ describe('ProfileBar & CategorySoundList', () => {
   it('renders built-in profiles and 5 sound categories', () => {
     const profHtml = renderToStaticMarkup(createElement(ProfileBar, { snapshot: base, actions }));
     expect(profHtml).toContain('Everyday');
-    expect(profHtml).toContain('Gaming / Headphones');
-    expect(profHtml).toContain('Night / Sleep');
+    expect(profHtml).toContain('Gaming');
+    expect(profHtml).toContain('Sleep');
     expect(profHtml).toContain('Deep Focus');
 
     const catHtml = renderToStaticMarkup(

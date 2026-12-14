@@ -187,7 +187,7 @@ export const DEFAULT_PROFILES: readonly HootProfile[] = [
   },
   {
     id: 'gaming',
-    name: 'Gaming / Headphones',
+    name: 'Gaming',
     icon: 'headphones',
     builtIn: true,
     presetId: 'fan_ac',
@@ -213,7 +213,7 @@ export const DEFAULT_PROFILES: readonly HootProfile[] = [
   },
   {
     id: 'night',
-    name: 'Night / Sleep',
+    name: 'Sleep',
     icon: 'moon',
     builtIn: true,
     presetId: 'quiet',

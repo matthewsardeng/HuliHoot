@@ -152,6 +152,30 @@ async function getHorizontalOverflow(cdp) {
   return cdp.evalJson(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 }
 
+async function auditProfileRail(cdp) {
+  return cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('[aria-label="Switch listening profile"] button'));
+    const vw = document.documentElement.clientWidth;
+    const rects = buttons.map((b) => {
+      const r = b.getBoundingClientRect();
+      return {
+        label: (b.textContent || '').trim(),
+        top: Math.round(r.top * 10) / 10,
+        left: Math.round(r.left * 10) / 10,
+        right: Math.round(r.right * 10) / 10,
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+      };
+    });
+    const tops = rects.map((r) => r.top);
+    const singleRow = rects.length === 5 && Math.max(...tops) - Math.min(...tops) <= 2;
+    const clipped = rects.some((r) => r.left < 0 || r.right > vw + 0.5);
+    const minW = rects.length ? Math.min(...rects.map((r) => r.width)) : 0;
+    const minH = rects.length ? Math.min(...rects.map((r) => r.height)) : 0;
+    return { count: rects.length, singleRow, clipped, minW, minH, rects };
+  })()`);
+}
+
 async function runAntiSlopAudit(cdp, surfaceName) {
   return cdp.evalJson(`(() => {
     const gradientHits = [];
@@ -503,6 +527,7 @@ try {
 
   const mainSlop = await runAntiSlopAudit(cdp, 'main');
   antiSlopViolations.push(...mainSlop.gradientHits, ...mainSlop.capsHits);
+  const desktopProfileRail = await auditProfileRail(cdp);
 
   // Click 1 -> dark
   await cdp.evalJson(`document.querySelector('button[aria-label*="Switch to"]')?.click()`);
@@ -913,6 +938,7 @@ try {
   await sleep(200);
 
   const mobileOverflow = await getHorizontalOverflow(cdp);
+  const mobileProfileRail = await auditProfileRail(cdp);
   screenshots.push(await capturePng(cdp, 'mobile-360-main.png'));
 
   const mobileLayoutAudit = await cdp.evalJson(`(() => {
@@ -1054,8 +1080,15 @@ try {
     reducedMotionCheck.fadeExists &&
     reducedMotionCheck.fadeAnimName === 'none';
 
+  const mobileProfileOk =
+    mobileProfileRail.singleRow &&
+    !mobileProfileRail.clipped &&
+    mobileProfileRail.minW >= 44 &&
+    mobileProfileRail.minH >= 44;
+
   const check5Ok =
     mobileOverflow <= 0 &&
+    mobileProfileOk &&
     mobileLayoutAudit.touchFailures.length === 0 &&
     mobileLayoutAudit.alertUniform &&
     mobileLayoutAudit.recentUniform &&
@@ -1072,12 +1105,18 @@ try {
     5,
     'Mobile 360x800 Layout, 1-line Buttons, Sheets, Standby & Reduced Motion',
     check5Ok,
-    `overflow=${mobileOverflow}px, touchFails=${mobileLayoutAudit.touchFailures.length}/${mobileLayoutAudit.checked}, alert1Line=${mobileLayoutAudit.alertUniform}, recent1Line=${mobileLayoutAudit.recentUniform}, sheetsOk=${mobileTuningSheet.open && mobileTuningSheet.hasBackdrop && mobileAccountSheet.open && mobileAccountSheet.hasBackdrop}, standby=${standbyAttr}, reducedMotion=${reducedMotionOk}`,
+    `overflow=${mobileOverflow}px, profileRow=${mobileProfileRail.singleRow}(clipped=${mobileProfileRail.clipped},min=${mobileProfileRail.minW}x${mobileProfileRail.minH}), touchFails=${mobileLayoutAudit.touchFailures.length}/${mobileLayoutAudit.checked}, alert1Line=${mobileLayoutAudit.alertUniform}, recent1Line=${mobileLayoutAudit.recentUniform}, sheetsOk=${mobileTuningSheet.open && mobileTuningSheet.hasBackdrop && mobileAccountSheet.open && mobileAccountSheet.hasBackdrop}, standby=${standbyAttr}, reducedMotion=${reducedMotionOk}`,
   );
 
   // Finalize Check 1 now that all surfaces (main, tuning, account, pair, legal, standby) were audited
+  const desktopProfileOk =
+    desktopProfileRail.singleRow &&
+    !desktopProfileRail.clipped &&
+    desktopProfileRail.minW >= 44 &&
+    desktopProfileRail.minH >= 44;
   const check1Ok =
     desktopOverflow <= 0 &&
+    desktopProfileOk &&
     themeCycleOk &&
     antiSlopViolations.length === 0;
   checks.unshift({
