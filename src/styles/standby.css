@@ -1,0 +1,173 @@
+.hoot-standby {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  line-height: 1.4;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding:
+    calc(var(--space-3) + env(safe-area-inset-top))
+    calc(var(--space-4) + env(safe-area-inset-right))
+    calc(var(--space-6) + env(safe-area-inset-bottom))
+    calc(var(--space-4) + env(safe-area-inset-left));
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hoot-standby:focus {
+  outline: none;
+}
+
+.hoot-standby-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.hoot-standby .hoot-standby-exit {
+  color: var(--ink-muted);
+}
+
+.hoot-standby-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  min-width: 0;
+  text-align: center;
+}
+
+.hoot-standby-idle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: calc(100% - 24px);
+  transition: transform 1200ms var(--ease-out);
+}
+
+.hoot-standby-status {
+  margin: 0;
+  font-size: clamp(1.75rem, 8vw, 3.5rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.hoot-standby-line {
+  margin: 0;
+  max-width: 32ch;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.hoot-standby-alert {
+  --standby-accent: color-mix(in srgb, var(--standby-accent-base, var(--ink)) 60%, var(--ink));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+  padding: var(--space-6) var(--space-4);
+  border: 4px solid var(--standby-accent);
+  border-radius: var(--radius-sheet);
+  color: var(--ink);
+}
+
+.hoot-standby-alert-icon {
+  display: inline-flex;
+  color: var(--standby-accent);
+}
+
+.hoot-standby-alert-icon svg {
+  width: clamp(72px, 22vw, 128px);
+  height: clamp(72px, 22vw, 128px);
+}
+
+.hoot-standby-alert-label {
+  margin: 0;
+  font-size: clamp(2.25rem, 11vw, 4.5rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.hoot-standby-alert-time {
+  margin: 0;
+  font-size: var(--text-xl);
+  color: var(--ink);
+}
+
+.hoot-standby-alert .hoot-btn {
+  width: 100%;
+  max-width: 320px;
+  min-height: 56px;
+  font-size: var(--text-lg);
+}
+
+.hoot-edge-glow {
+  --edge-glow: var(--edge-glow-accent);
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 8px var(--edge-glow);
+  opacity: 1;
+  animation: hoot-edge-glow-pulse 1600ms cubic-bezier(0.45, 0, 0.55, 1) 6 alternate both;
+}
+
+:root[data-standby='true'] .hoot-edge-glow {
+  --edge-glow: color-mix(in srgb, var(--edge-glow-accent) 60%, var(--ink));
+}
+
+@keyframes hoot-edge-glow-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+.hoot-install {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hoot-install-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.hoot-install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hoot-standby-idle {
+    transition: none;
+  }
+
+  .hoot-edge-glow {
+    animation: none;
+    opacity: 1;
+  }
+}
