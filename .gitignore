@@ -3,12 +3,16 @@ node_modules/
 dist/
 dist-ssr/
 *.local
+.env
+.env.*
+!.env.example
 
 # Editor & OS
 .DS_Store
 .vscode/*
 !.vscode/extensions.json
 
-# Test / verification temp outputs
+# Knowledge graph & verification temp outputs
+graphify-out/
 coverage/
 .tmp-verify/

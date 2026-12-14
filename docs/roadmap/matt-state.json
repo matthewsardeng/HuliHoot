@@ -1,0 +1,55 @@
+{
+  "track": "matt-core",
+  "branch": "track/matt-core",
+  "owner": "Matt",
+  "milestones": [
+    {
+      "id": "M1",
+      "title": "Deep SoundMonitor + Web Worker + Low-Mid Knock Physics",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    },
+    {
+      "id": "M2",
+      "title": "Local IndexedDB Persistence + Multi-Modal Alert Dispatcher",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    },
+    {
+      "id": "M3",
+      "title": "Privacy-First Supabase Integration + LiveHootAdapter",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    },
+    {
+      "id": "M4",
+      "title": "Clean Integration Merge (track/keon-ui -> main) & Full Wiring",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    },
+    {
+      "id": "M5",
+      "title": "Automated Agent Production Verification (Playwright/Brave/Offline/RLS)",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    },
+    {
+      "id": "M6",
+      "title": "Human & User Testing Fixes + Final Vercel Production Release",
+      "status": "pending",
+      "verifiedAt": null,
+      "commit": null,
+      "notes": ""
+    }
+  ]
+}
