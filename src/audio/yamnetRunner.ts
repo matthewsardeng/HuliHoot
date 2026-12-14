@@ -80,6 +80,46 @@ function extractFrameFromResults(
   };
 }
 
+async function loadWorkerFileset(wasmRoot: string) {
+  const fileset = await FilesetResolver.forAudioTasks(wasmRoot);
+  if (typeof document !== 'undefined') {
+    return fileset;
+  }
+
+  const [loaderRes, wasmRes] = await Promise.all([
+    fetch(fileset.wasmLoaderPath, { credentials: 'same-origin' }),
+    fetch(fileset.wasmBinaryPath, { credentials: 'same-origin' }),
+  ]);
+  if (!loaderRes.ok) {
+    throw new Error(`Failed to fetch WASM loader (${loaderRes.status}): ${fileset.wasmLoaderPath}`);
+  }
+  if (!wasmRes.ok) {
+    throw new Error(`Failed to fetch WASM binary (${wasmRes.status}): ${fileset.wasmBinaryPath}`);
+  }
+
+  const [loaderSource, wasmBuffer] = await Promise.all([loaderRes.text(), wasmRes.arrayBuffer()]);
+  const blobUrl = URL.createObjectURL(
+    new Blob([loaderSource, '\nexport default ModuleFactory;\n'], {
+      type: 'text/javascript',
+    }),
+  );
+  try {
+    const g = globalThis as Record<string, unknown>;
+    if (typeof g.custom_dbg === 'undefined') {
+      g.custom_dbg = (...args: unknown[]) => console.warn(...args);
+    }
+    const mod = (await import(/* @vite-ignore */ blobUrl)) as { default?: unknown };
+    if (typeof mod.default !== 'function') {
+      throw new Error('WASM ModuleFactory missing from worker loader.');
+    }
+    g.ModuleFactory = mod.default;
+    g.Module = { wasmBinary: new Uint8Array(wasmBuffer) };
+    return { wasmLoaderPath: '', wasmBinaryPath: fileset.wasmBinaryPath };
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
 export interface YamnetInitInfo {
   loadTimeMs: number;
   wasmRoot: string;
@@ -121,7 +161,7 @@ export class YamnetRunner {
     this.disposed = false;
     this.initPromise = (async () => {
       const t0 = performance.now();
-      const fileset = await FilesetResolver.forAudioTasks(LOCAL_WASM_ROOT);
+      const fileset = await loadWorkerFileset(LOCAL_WASM_ROOT);
       const classifier = await AudioClassifier.createFromOptions(fileset, {
         baseOptions: {
           modelAssetPath: LOCAL_MODEL_PATH,
@@ -149,6 +189,11 @@ export class YamnetRunner {
     try {
       return await this.initPromise;
     } catch (err) {
+      if (typeof document === 'undefined') {
+        const g = globalThis as Record<string, unknown>;
+        g.ModuleFactory = undefined;
+        g.Module = undefined;
+      }
       this.initPromise = null;
       throw err;
     }

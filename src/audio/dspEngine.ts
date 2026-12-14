@@ -10,11 +10,17 @@ export const DSP_MIN_FREQ_HZ = 80;
 export const DSP_MAX_FREQ_HZ = 7600;
 const EPS = 1e-10;
 const MIN_DB = -100;
+const FLOOR_OVERSUBTRACT = 1.5;
 
 /** Precomputed Hann window cache keyed by frame length. */
 const hannCache = new Map<number, Float32Array>();
 /** Precomputed 32-band bin edge cache keyed by sampleRate:fftSize. */
 const bandEdgeCache = new Map<string, Int32Array>();
+/** Precomputed low-mid (120–900 Hz) and high-frequency (2.5–8 kHz) band index lists keyed by sampleRate. */
+const spectralTiltBandCache = new Map<
+  number,
+  { lowMidBands: number[]; highFreqBands: number[] }
+>();
 
 function getHannWindow(size: number): Float32Array {
   let win = hannCache.get(size);
@@ -104,6 +110,33 @@ function computeBandBinEdges(sampleRate: number, fftSize: number): Int32Array {
   }
   bandEdgeCache.set(key, edges);
   return edges;
+}
+
+function getSpectralTiltBands(sampleRate: number): {
+  lowMidBands: number[];
+  highFreqBands: number[];
+} {
+  const cached = spectralTiltBandCache.get(sampleRate);
+  if (cached) return cached;
+
+  const nyquist = sampleRate / 2;
+  const maxFreq = Math.min(DSP_MAX_FREQ_HZ, nyquist * 0.96);
+  const minFreq = Math.min(DSP_MIN_FREQ_HZ, maxFreq * 0.25);
+  const lowMidBands: number[] = [];
+  const highFreqBands: number[] = [];
+
+  for (let b = 0; b < DSP_BAND_COUNT; b++) {
+    const fc = minFreq * Math.pow(maxFreq / minFreq, (b + 0.5) / DSP_BAND_COUNT);
+    if (fc >= 120 && fc <= 900) {
+      lowMidBands.push(b);
+    } else if (fc >= 2500 && fc <= 8000) {
+      highFreqBands.push(b);
+    }
+  }
+
+  const entry = { lowMidBands, highFreqBands };
+  spectralTiltBandCache.set(sampleRate, entry);
+  return entry;
 }
 
 export function createDefaultBaseline(floorDb = -62): RoomBaseline {
@@ -219,6 +252,28 @@ export function analyzePcmFrame(
   const rmsSnrDb = Math.max(0, rmsDb - baseline.floorRmsDb);
   const effectiveSnrDb = Math.max(rmsSnrDb, bandSnrDb);
 
+  const { lowMidBands, highFreqBands } = getSpectralTiltBands(sampleRate);
+  let lowMidDominanceDb = 0;
+  if (lowMidBands.length > 0 && highFreqBands.length > 0) {
+    let lowSum = 0;
+    for (const b of lowMidBands) {
+      lowSum += Math.max(
+        0,
+        Math.pow(10, bandDb[b] / 10) - FLOOR_OVERSUBTRACT * Math.pow(10, baseline.bandFloorDb[b] / 10),
+      );
+    }
+    let highSum = 0;
+    for (const b of highFreqBands) {
+      highSum += Math.max(
+        0,
+        Math.pow(10, bandDb[b] / 10) - FLOOR_OVERSUBTRACT * Math.pow(10, baseline.bandFloorDb[b] / 10),
+      );
+    }
+    const lowMean = lowSum / lowMidBands.length;
+    const highMean = highSum / highFreqBands.length;
+    lowMidDominanceDb = 10 * Math.log10((lowMean + EPS) / (highMean + EPS));
+  }
+
   return {
     timestampMs,
     rmsDb,
@@ -226,6 +281,7 @@ export function analyzePcmFrame(
     isClipping,
     crestFactorDb,
     tonalityDb,
+    lowMidDominanceDb,
     bandDb,
     rmsSnrDb,
     bandSnrDb,
@@ -530,6 +586,7 @@ export class DspWindowTracker {
         isClipping: hasRecentClipping,
         crestFactorDb: peakActiveCrest >= 0 ? peakActiveCrest : fallbackFrame.crestFactorDb,
         tonalityDb: peakActiveTonality >= 0 ? peakActiveTonality : fallbackFrame.tonalityDb,
+        lowMidDominanceDb: peakSnrEntry.frame.lowMidDominanceDb,
         bandDb: repBandDb,
         rmsSnrDb: maxRmsSnrDb,
         bandSnrDb: maxBandSnrDb,

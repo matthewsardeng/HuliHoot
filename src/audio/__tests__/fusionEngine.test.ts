@@ -4,9 +4,20 @@ import {
   DSP_BAND_COUNT,
   extractCustomFingerprint,
 } from '../dspEngine';
-import { FALSE_ALARM_BUMP, HybridFusionEngine, SELF_MUTE_DURATION_MS } from '../fusionEngine';
+import {
+  FALSE_ALARM_BUMP,
+  HybridFusionEngine,
+  MAX_THRESHOLD_OFFSET,
+  MIN_THRESHOLD_OFFSET,
+  SELF_MUTE_DURATION_MS,
+} from '../fusionEngine';
 import { analyzeClipDspFrames } from '../selfTestRunner';
-import { generateCustomMugClink } from '../syntheticFixtures';
+import {
+  generateCustomMugClink,
+  generateDoorKnock,
+  generateKeyboardTyping,
+  generateMouseClicks,
+} from '../syntheticFixtures';
 import type { DspFrameMetrics, YamnetFrame } from '../types';
 import { YAMNET_SAMPLE_RATE } from '../yamnetRunner';
 
@@ -18,6 +29,7 @@ function makeDsp(overrides: Partial<DspFrameMetrics> = {}): DspFrameMetrics {
     isClipping: false,
     crestFactorDb: 11,
     tonalityDb: 14,
+    lowMidDominanceDb: 8,
     bandDb: new Float32Array(DSP_BAND_COUNT).fill(-45),
     rmsSnrDb: 16,
     bandSnrDb: 18,
@@ -466,5 +478,114 @@ describe('HybridFusionEngine', () => {
     });
     expect(res.alert).toBeNull();
     expect(res.evaluations.custom.reason).toContain('too noisy');
+  });
+
+  it('produces 0 knock alerts on keyboard typing and mouse clicks while passing wooden door knocks', () => {
+    const quietBase = createDefaultBaseline(-68);
+    const engine = new HybridFusionEngine();
+
+    for (const clip of [
+      generateKeyboardTyping(1.6, 0.55, 48000),
+      generateMouseClicks(1.2, 0.55, 48000),
+    ]) {
+      engine.resetState();
+      const frames = analyzeClipDspFrames(clip, 48000, quietBase, 10_000);
+      let dspPulse = false;
+      for (const f of frames) {
+        if (engine.recordDspImpulse(f)) dspPulse = true;
+      }
+      expect(dspPulse).toBe(false);
+
+      const peakFrame = frames.reduce((a, b) => (b.effectiveSnrDb > a.effectiveSnrDb ? b : a));
+      const res = engine.evaluate({
+        nowMs: 11_000,
+        dsp: peakFrame,
+        baseline: quietBase,
+        yamnet: makeYamnet({ Tap: 0.78, Wood: 0.52 }, 11_000),
+        customFingerprint: null,
+        dspDoublePulseDetected: dspPulse,
+      });
+      expect(res.alert).toBeNull();
+      expect(res.evaluations.knock.passed).toBe(false);
+    }
+
+    // Real wooden door knock passes both DSP double-pulse and low-mid YAMNet knock
+    engine.resetState();
+    const knockFrames = analyzeClipDspFrames(generateDoorKnock(1.6, 0.82, 48000), 48000, quietBase, 20_000);
+    let knockPulse = false;
+    for (const f of knockFrames) {
+      if (engine.recordDspImpulse(f)) knockPulse = true;
+    }
+    expect(knockPulse).toBe(true);
+    const peakKnock = knockFrames.reduce((a, b) => (b.effectiveSnrDb > a.effectiveSnrDb ? b : a));
+    const knockRes = engine.evaluate({
+      nowMs: 21_000,
+      dsp: peakKnock,
+      baseline: quietBase,
+      yamnet: makeYamnet({ Silence: 0.6 }, 21_000),
+      customFingerprint: null,
+      dspDoublePulseDetected: knockPulse,
+    });
+    expect(knockRes.alert?.triggerId).toBe('knock');
+  });
+
+  it('rejects generic Tap/Wood YAMNet classifications without low-mid dominance >= 4 dB', () => {
+    const engine = new HybridFusionEngine();
+    const clickDsp = makeDsp({ crestFactorDb: 14, lowMidDominanceDb: 2.5, effectiveSnrDb: 24 });
+
+    const tapRes = engine.evaluate({
+      nowMs: 10_000,
+      dsp: clickDsp,
+      baseline,
+      yamnet: makeYamnet({ Tap: 0.85, Wood: 0.65 }),
+      customFingerprint: null,
+    });
+    expect(tapRes.alert).toBeNull();
+
+    const woodKnockDsp = makeDsp({ crestFactorDb: 12, lowMidDominanceDb: 6.5, effectiveSnrDb: 24 });
+    const passRes = engine.evaluate({
+      nowMs: 10_500,
+      dsp: woodKnockDsp,
+      baseline,
+      yamnet: makeYamnet({ Wood: 0.55 }, 10_500),
+      customFingerprint: null,
+    });
+    expect(passRes.alert?.triggerId).toBe('knock');
+  });
+
+  it('supports reversible per-trigger sensitivityOffset (-0.20..+0.20), Undo, and never hard-kills knock detection', () => {
+    const engine = new HybridFusionEngine();
+    expect(MIN_THRESHOLD_OFFSET).toBe(-0.2);
+    expect(MAX_THRESHOLD_OFFSET).toBe(0.2);
+
+    expect(engine.setSensitivityOffset('knock', -0.35)).toBe(-0.2);
+    expect(engine.setSensitivityOffset('knock', 0.35)).toBe(0.2);
+
+    // At max +0.20 offset, real loud low-mid wooden knocks MUST STILL fire (no dead < 0.24 cutoff)
+    const loudKnock = makeDsp({
+      timestampMs: 10_000,
+      crestFactorDb: 14,
+      tonalityDb: 18,
+      lowMidDominanceDb: 14,
+      effectiveSnrDb: 26,
+    });
+    const maxOffsetDecision = engine.evaluate({
+      nowMs: 10_000,
+      dsp: loudKnock,
+      baseline,
+      yamnet: makeYamnet({ Silence: 0.7 }, 10_000),
+      customFingerprint: null,
+      dspDoublePulseDetected: true,
+    });
+    expect(maxOffsetDecision.alert?.triggerId).toBe('knock');
+
+    // Reversible step tuning + undo
+    engine.resetThresholdOffsets('knock');
+    expect(engine.getConfig().thresholdOffsets.knock).toBe(0);
+    expect(engine.recordFalseAlarm('knock', 0.04)).toBe(0.04);
+    expect(engine.recordFalseAlarm('knock', 0.04)).toBe(0.08);
+    expect(engine.undoFalseAlarm('knock', 0.04)).toBe(0.04);
+    engine.resetThresholdOffsets();
+    expect(engine.getConfig().thresholdOffsets.knock).toBe(0);
   });
 });

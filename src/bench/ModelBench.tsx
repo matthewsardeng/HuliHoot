@@ -18,39 +18,19 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  analyzePcmFrame,
-  computeRoomBaseline,
-  createDefaultBaseline,
-  DSP_BAND_COUNT,
-  DspWindowTracker,
-  extractCustomFingerprint,
-  matchCustomFingerprint,
-  updateAdaptiveBaseline,
-} from '../audio/dspEngine';
-import { HybridFusionEngine } from '../audio/fusionEngine';
-import { MicStreamManager, type MicError } from '../audio/micStream';
-import {
-  evaluateAudioClipWithModel,
-  runRealModelSelfTest,
-  type ModelSelfTestCaseResult,
-  type ModelSelfTestSummary,
-} from '../audio/selfTestRunner';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createDefaultBaseline, DSP_BAND_COUNT } from '../audio/dspEngine';
+import { FALSE_ALARM_BUMP } from '../audio/fusionEngine';
+import type { ModelSelfTestCaseResult, ModelSelfTestSummary } from '../audio/selfTestRunner';
 import {
   ENVIRONMENT_PRESETS,
   TRIGGER_META,
   type AlertEvent,
-  type CustomFingerprint,
-  type DspFrameMetrics,
   type EnvironmentPresetId,
-  type FusionDecision,
-  type RoomBaseline,
   type TriggerId,
-  type YamnetFrame,
 } from '../audio/types';
-import { YamnetRunner, type YamnetInitInfo } from '../audio/yamnetRunner';
 import { BRAND } from '../config/brand';
+import { SoundMonitor, type SoundMonitorState } from '../engine/soundMonitor';
 
 type ScorecardStatus = 'untested' | 'pass' | 'fail';
 
@@ -141,75 +121,64 @@ function triggerIcon(id: TriggerId) {
   }
 }
 
-export function ModelBench() {
-  // Engine refs (mutable audio processing stays outside React render loop)
-  const yamnetRef = useRef<YamnetRunner | null>(null);
-  const fusionRef = useRef<HybridFusionEngine | null>(null);
-  const micRef = useRef<MicStreamManager | null>(null);
-  const baselineRef = useRef<RoomBaseline>(createDefaultBaseline(-65));
-  const customFpRef = useRef<CustomFingerprint | null>(null);
-  const dspWindowRef = useRef<DspWindowTracker>(new DspWindowTracker(975));
-  const dspDoublePulsePendingRef = useRef(false);
-
-  // Calibration & custom sound capture buffers
-  const calModeRef = useRef<{ active: boolean; endAtMs: number; frames: DspFrameMetrics[] }>({
-    active: false,
-    endAtMs: 0,
-    frames: [],
-  });
-  const teachModeRef = useRef<{
-    active: boolean;
-    endAtMs: number;
-    label: string;
-    frames: DspFrameMetrics[];
-  }>({
-    active: false,
-    endAtMs: 0,
-    label: 'Custom Sound',
-    frames: [],
-  });
-
-  // UI State
-  const [modelState, setModelState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [modelInfo, setModelInfo] = useState<YamnetInitInfo | null>(null);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [swReady, setSwReady] = useState<boolean>(false);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true,
-  );
-
-  const [micStatus, setMicStatus] = useState<'idle' | 'arming' | 'armed' | 'recovering' | 'error'>(
-    'idle',
-  );
-  const [micDeviceLabel, setMicDeviceLabel] = useState<string>('');
-  const [micError, setMicError] = useState<MicError | null>(null);
-
-  const [liveDsp, setLiveDsp] = useState<DspFrameMetrics | null>(null);
-  const [liveYamnet, setLiveYamnet] = useState<YamnetFrame | null>(null);
-  const [liveDecision, setLiveDecision] = useState<FusionDecision | null>(null);
-  const [baselineInfo, setBaselineInfo] = useState<RoomBaseline>(baselineRef.current);
-  const [customFp, setCustomFp] = useState<CustomFingerprint | null>(null);
-  const [customLabelInput, setCustomLabelInput] = useState('My Sound');
-
-  const [calProgress, setCalProgress] = useState<number | null>(null);
-  const [teachProgress, setTeachProgress] = useState<number | null>(null);
-
-  const [presetId, setPresetId] = useState<EnvironmentPresetId>('quiet');
-  const [enabledTriggers, setEnabledTriggers] = useState<Record<TriggerId, boolean>>({
+const FALLBACK_MONITOR_STATE: SoundMonitorState = {
+  status: 'idle',
+  modelState: 'loading',
+  modelReady: false,
+  modelLoadMs: null,
+  modelError: null,
+  workerActive: false,
+  micDeviceLabel: '',
+  micError: null,
+  presetId: 'quiet',
+  enabledTriggers: {
     knock: true,
     doorbell: true,
     alarm: true,
     attention: false,
     custom: true,
-  });
-  const [thresholdOffsets, setThresholdOffsets] = useState<Record<TriggerId, number>>({
+  },
+  sensitivityOffsets: {
     knock: 0,
     doorbell: 0,
     alarm: 0,
     attention: 0,
     custom: 0,
-  });
+  },
+  baseline: createDefaultBaseline(-65),
+  customFingerprint: null,
+  calibration: {
+    active: false,
+    progress: 0,
+    floorRmsDb: -65,
+    calibratedAtMs: null,
+  },
+  teach: {
+    active: false,
+    progress: 0,
+    label: '',
+    lastResult: null,
+  },
+  liveDsp: null,
+  liveYamnet: null,
+  liveDecision: null,
+  latestAlert: null,
+};
 
+const noopSubscribe = () => () => {};
+
+export function ModelBench() {
+  const [monitor, setMonitor] = useState<SoundMonitor | null>(null);
+  const monitorState = useSyncExternalStore(
+    monitor ? monitor.subscribe : noopSubscribe,
+    monitor ? monitor.getState : () => FALLBACK_MONITOR_STATE,
+  );
+
+  const [swReady, setSwReady] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [customLabelInput, setCustomLabelInput] = useState('My Sound');
   const [activeAlert, setActiveAlert] = useState<AlertEvent | null>(null);
   const [evidenceLog, setEvidenceLog] = useState<AlertEvent[]>([]);
 
@@ -249,35 +218,33 @@ export function ModelBench() {
     };
   }, []);
 
-  // Initialize real MediaPipe YAMNet WASM model from self-hosted /models/
+  // Initialize SoundMonitor (runs YAMNet + DSP + Fusion inside audioWorker with fallback)
   useEffect(() => {
-    const runner = new YamnetRunner();
-    const fusion = new HybridFusionEngine();
-    yamnetRef.current = runner;
-    fusionRef.current = fusion;
+    const instance = new SoundMonitor();
+    setMonitor(instance);
 
-    let cancelled = false;
-    setModelState('loading');
-    setModelError(null);
+    const unsubscribeAlerts = instance.onAlert((alert) => {
+      setActiveAlert(alert);
+      setEvidenceLog((prev) => [alert, ...prev].slice(0, 30));
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        const pattern =
+          alert.triggerId === 'alarm'
+            ? [160, 80, 160, 80, 220]
+            : alert.triggerId === 'knock'
+              ? [110, 70, 110]
+              : [200, 90, 90];
+        navigator.vibrate(pattern);
+      }
+    });
 
-    void runner
-      .init()
-      .then((info) => {
-        if (cancelled) return;
-        setModelInfo(info);
-        setModelState('ready');
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setModelError(msg);
-        setModelState('error');
-      });
+    void instance.init().catch(() => {
+      // Error surfaced cleanly via monitorState.modelError
+    });
 
     return () => {
-      cancelled = true;
-      void micRef.current?.disarm();
-      runner.dispose();
+      unsubscribeAlerts();
+      void instance.dispose();
+      setMonitor((current) => (current === instance ? null : current));
     };
   }, []);
 
@@ -288,189 +255,69 @@ export function ModelBench() {
     return () => window.clearTimeout(timer);
   }, [activeAlert]);
 
-  const lastUiPaintRef = useRef<number>(0);
+  const {
+    status: monitorStatus,
+    modelState,
+    modelLoadMs,
+    modelError,
+    workerActive,
+    micDeviceLabel,
+    micError,
+    presetId,
+    enabledTriggers,
+    sensitivityOffsets: thresholdOffsets,
+    baseline: baselineInfo,
+    customFingerprint: customFp,
+    calibration,
+    teach,
+    liveDsp,
+    liveYamnet,
+    liveDecision,
+  } = monitorState;
 
-  const handlePcmChunk = useCallback(
-    (samples: Float32Array, sampleRate: number, timestampMs: number) => {
-      const fusion = fusionRef.current;
-      const yamnet = yamnetRef.current;
-      if (!fusion || !yamnet) return;
-
-      const dsp = analyzePcmFrame(samples, sampleRate, baselineRef.current, timestampMs);
-
-      // 1. Handle 3-second Room Calibration mode
-      if (calModeRef.current.active) {
-        calModeRef.current.frames.push(dsp);
-        const remaining = calModeRef.current.endAtMs - timestampMs;
-        const pct = Math.min(100, Math.max(0, Math.round(((3000 - remaining) / 3000) * 100)));
-        setCalProgress(pct);
-        if (timestampMs >= calModeRef.current.endAtMs) {
-          const nextBaseline = computeRoomBaseline(calModeRef.current.frames, timestampMs, 3000);
-          baselineRef.current = nextBaseline;
-          setBaselineInfo(nextBaseline);
-          calModeRef.current = { active: false, endAtMs: 0, frames: [] };
-          setCalProgress(null);
-          dspWindowRef.current.reset();
-          yamnet.resetRingBuffer();
-          dspDoublePulsePendingRef.current = false;
-        }
-        if (timestampMs - lastUiPaintRef.current >= 90) {
-          lastUiPaintRef.current = timestampMs;
-          setLiveDsp(dsp);
-        }
-        return;
-      }
-
-      // 2. Handle 2-second Custom Sound teaching mode
-      if (teachModeRef.current.active) {
-        teachModeRef.current.frames.push(dsp);
-        const remaining = teachModeRef.current.endAtMs - timestampMs;
-        const pct = Math.min(100, Math.max(0, Math.round(((2000 - remaining) / 2000) * 100)));
-        setTeachProgress(pct);
-        if (timestampMs >= teachModeRef.current.endAtMs) {
-          const fp = extractCustomFingerprint(
-            teachModeRef.current.frames,
-            baselineRef.current,
-            teachModeRef.current.label,
-            timestampMs,
-          );
-          customFpRef.current = fp;
-          setCustomFp(fp);
-          teachModeRef.current = { active: false, endAtMs: 0, label: 'Custom Sound', frames: [] };
-          setTeachProgress(null);
-          dspWindowRef.current.reset();
-          yamnet.resetRingBuffer();
-          dspDoublePulsePendingRef.current = false;
-          // Brief 600ms settle mute so trailing echo of the taught sample doesn't immediately trigger
-          fusion.activateSelfMute(timestampMs, 600);
-        }
-        if (timestampMs - lastUiPaintRef.current >= 90) {
-          lastUiPaintRef.current = timestampMs;
-          setLiveDsp(dsp);
-        }
-        return;
-      }
-
-      // 3. Normal live monitoring: adaptive baseline, rolling 975ms DSP window & fast DSP double-pulse
-      baselineRef.current = updateAdaptiveBaseline(baselineRef.current, dsp);
-      const frameCustomSim = matchCustomFingerprint(dsp, baselineRef.current, customFpRef.current);
-      dspWindowRef.current.push(dsp, frameCustomSim);
-      if (fusion.recordDspImpulse(dsp)) {
-        dspDoublePulsePendingRef.current = true;
-      }
-
-      if (timestampMs - lastUiPaintRef.current >= 90) {
-        lastUiPaintRef.current = timestampMs;
-        setLiveDsp(dsp);
-        setBaselineInfo(baselineRef.current);
-      }
-
-      // 4. Push into 16 kHz YAMNet ring buffer & classify every ~300ms using aligned 975ms DSP window
-      const yamnetFrame = yamnet.pushAndMaybeClassify(samples, sampleRate, timestampMs, 300);
-      if (yamnetFrame) {
-        const windowSummary = dspWindowRef.current.summarize(timestampMs, dsp);
-        const decision = fusion.evaluate({
-          nowMs: timestampMs,
-          dsp: windowSummary.dsp,
-          baseline: baselineRef.current,
-          yamnet: yamnetFrame,
-          customFingerprint: customFpRef.current,
-          dspDoublePulseDetected: dspDoublePulsePendingRef.current,
-          customSimilarityOverride: windowSummary.bestCustomSimilarity,
-        });
-        dspDoublePulsePendingRef.current = false;
-        setLiveYamnet(yamnetFrame);
-        setLiveDecision(decision);
-
-        if (decision.alert) {
-          setActiveAlert(decision.alert);
-          setEvidenceLog((prev) => [decision.alert!, ...prev].slice(0, 30));
-          // Distinct Android tactile pulse if supported
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            const pattern =
-              decision.alert.triggerId === 'alarm'
-                ? [160, 80, 160, 80, 220]
-                : decision.alert.triggerId === 'knock'
-                  ? [110, 70, 110]
-                  : [200, 90, 90];
-            navigator.vibrate(pattern);
-          }
-        }
-      }
-    },
-    [],
-  );
+  const isMicActive =
+    monitorStatus === 'listening' ||
+    monitorStatus === 'calibrating' ||
+    monitorStatus === 'teaching' ||
+    monitorStatus === 'recovering';
+  const calProgress = calibration.active ? Math.round(calibration.progress * 100) : null;
+  const teachProgress = teach.active ? Math.round(teach.progress * 100) : null;
 
   const toggleMicArm = async () => {
-    setMicError(null);
-    if (micRef.current?.isArmed()) {
-      await micRef.current.disarm();
-      yamnetRef.current?.resetRingBuffer();
-      dspWindowRef.current.reset();
-      dspDoublePulsePendingRef.current = false;
-      calModeRef.current.active = false;
-      teachModeRef.current.active = false;
-      setCalProgress(null);
-      setTeachProgress(null);
-      setLiveDsp(null);
+    if (!monitor) return;
+    if (isMicActive) {
+      await monitor.disarm();
       return;
     }
-
-    const manager = new MicStreamManager({
-      onPcmChunk: handlePcmChunk,
-      onStatusChange: (status) => setMicStatus(status),
-      onDeviceChange: (label) => setMicDeviceLabel(label),
-      onError: (err) => setMicError(err),
-    });
-    micRef.current = manager;
-
-    try {
-      await manager.arm();
-    } catch {
-      // Error surfaced cleanly via onError callback
-    }
+    await monitor.arm();
   };
 
   const startCalibration = () => {
-    if (micStatus !== 'armed') return;
-    const now = performance.now();
-    calModeRef.current = { active: true, endAtMs: now + 3000, frames: [] };
-    setCalProgress(0);
+    if (!monitor || monitorStatus !== 'listening') return;
+    void monitor.calibrateRoom(3000);
   };
 
   const startTeachCustom = () => {
-    if (micStatus !== 'armed') return;
-    const now = performance.now();
-    teachModeRef.current = {
-      active: true,
-      endAtMs: now + 2000,
-      label: customLabelInput.trim() || 'Custom Sound',
-      frames: [],
-    };
-    setTeachProgress(0);
+    if (!monitor || monitorStatus !== 'listening') return;
+    void monitor.startTeachSound(customLabelInput.trim() || 'Custom Sound', 2000);
   };
 
   const handlePresetChange = (next: EnvironmentPresetId) => {
-    setPresetId(next);
-    fusionRef.current?.setPreset(next);
+    monitor?.setPreset(next);
   };
 
   const handleToggleTrigger = (id: TriggerId) => {
-    setEnabledTriggers((prev) => {
-      const nextVal = !prev[id];
-      fusionRef.current?.setTriggerEnabled(id, nextVal);
-      return { ...prev, [id]: nextVal };
-    });
+    monitor?.setTriggerEnabled(id, !enabledTriggers[id]);
   };
 
   const handleFalseAlarm = (eventId: string, triggerId: TriggerId) => {
+    if (!monitor) return;
     const alreadyMarked =
       (activeAlert?.id === eventId && activeAlert.markedFalseAlarm) ||
       evidenceLog.some((item) => item.id === eventId && item.markedFalseAlarm);
     if (alreadyMarked) return;
 
-    const nextOffset = fusionRef.current?.recordFalseAlarm(triggerId) ?? 0;
-    setThresholdOffsets((prev) => ({ ...prev, [triggerId]: nextOffset }));
+    monitor.markFalseAlarm(triggerId, FALSE_ALARM_BUMP);
     setActiveAlert((prev) =>
       prev && prev.id === eventId ? { ...prev, markedFalseAlarm: true } : prev,
     );
@@ -480,29 +327,29 @@ export function ModelBench() {
   };
 
   const handleResetTunings = () => {
-    fusionRef.current?.resetThresholdOffsets();
-    setThresholdOffsets({ knock: 0, doorbell: 0, alarm: 0, attention: 0, custom: 0 });
+    monitor?.resetSensitivity();
   };
 
   const handleRunSelfTest = () => {
-    const yamnet = yamnetRef.current;
-    if (!yamnet || !yamnet.isReady()) return;
+    if (!monitor || modelState !== 'ready' || selfTestRunning) return;
     setSelfTestRunning(true);
-    // Yield one frame so the button loading state paints cleanly before WASM compute
-    window.setTimeout(() => {
-      try {
-        const summary = runRealModelSelfTest(yamnet);
+    void monitor
+      .runSelfTest()
+      .then((summary) => {
         setSelfTestSummary(summary);
-      } finally {
+      })
+      .catch((err: unknown) => {
+        setFileProbeError(
+          err instanceof Error ? `Self-test failed: ${err.message}` : 'Self-test failed.',
+        );
+      })
+      .finally(() => {
         setSelfTestRunning(false);
-      }
-    }, 20);
+      });
   };
 
   const handleAudioFileUpload = async (file: File | null) => {
-    if (!file) return;
-    const yamnet = yamnetRef.current;
-    if (!yamnet || !yamnet.isReady()) return;
+    if (!file || !monitor || modelState !== 'ready') return;
 
     setFileProbeError(null);
     setFileProbeResult(null);
@@ -511,7 +358,6 @@ export function ModelBench() {
       const ctx = new AudioContext();
       try {
         const decoded = await ctx.decodeAudioData(arrBuf);
-        // Downmix all channels to mono so panned stereo audio is preserved
         const mono = new Float32Array(decoded.length);
         const chCount = decoded.numberOfChannels;
         for (let c = 0; c < chCount; c++) {
@@ -520,16 +366,11 @@ export function ModelBench() {
             mono[i] += chData[i] / chCount;
           }
         }
-        const res = evaluateAudioClipWithModel({
+        const res = await monitor.evaluateAudioClip({
           id: `file-${Date.now()}`,
           label: file.name,
-          expectedOutcome: 'User uploaded real clip',
-          expectedTriggerId: null,
           pcm: mono,
           sampleRate: decoded.sampleRate,
-          yamnet,
-          baseline: createDefaultBaseline(-65),
-          customFingerprint: customFpRef.current,
           enableAttention: true,
         });
         setFileProbeResult(res);
@@ -571,7 +412,7 @@ export function ModelBench() {
   const copyScorecardMarkdown = async () => {
     const lines = [
       `## ${BRAND.name} Phase 1 Hardware Scorecard (${deviceProfile.toUpperCase()})`,
-      `- Model Load: ${modelInfo ? `${modelInfo.loadTimeMs} ms` : 'n/a'} | Self-Test: ${
+      `- Model Load: ${modelLoadMs !== null ? `${modelLoadMs} ms` : 'n/a'} | Self-Test: ${
         selfTestSummary
           ? `${selfTestSummary.passedCases}/${selfTestSummary.totalCases} (avg ${selfTestSummary.avgLatencyMs} ms)`
           : 'not run'
@@ -645,14 +486,14 @@ export function ModelBench() {
               type="button"
               data-testid="arm-mic-btn"
               onClick={() => void toggleMicArm()}
-              disabled={modelState !== 'ready' || micStatus === 'arming'}
+              disabled={modelState !== 'ready' || monitorStatus === 'starting'}
               className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#171717] disabled:cursor-not-allowed disabled:opacity-50 ${
-                micStatus === 'armed' || micStatus === 'recovering'
+                isMicActive
                   ? 'bg-[#B91C1C] text-white hover:bg-[#991B1B]'
                   : 'bg-[#171717] text-white hover:bg-[#2E2E2E]'
               }`}
             >
-              {micStatus === 'armed' || micStatus === 'recovering' ? (
+              {isMicActive ? (
                 <>
                   <MicOff className="h-4 w-4" aria-hidden="true" />
                   Hard-Mute (track.stop)
@@ -660,7 +501,7 @@ export function ModelBench() {
               ) : (
                 <>
                   <Mic className="h-4 w-4" aria-hidden="true" />
-                  {micStatus === 'arming' ? 'Arming Mic…' : 'Arm Live Mic'}
+                  {monitorStatus === 'starting' ? 'Arming Mic…' : 'Arm Live Mic'}
                 </>
               )}
             </button>
@@ -732,9 +573,16 @@ export function ModelBench() {
               </span>
             </div>
             <p className="mt-1 font-mono text-xs text-[#57534E]">
-              {modelInfo
-                ? `Loaded /models/yamnet.tflite in ${modelInfo.loadTimeMs} ms`
+              {modelLoadMs !== null
+                ? `Loaded /models/yamnet.tflite in ${modelLoadMs} ms`
                 : modelError || 'Self-hosted 521-class model (0 CDN requests)'}
+            </p>
+            <p data-testid="worker-status" className="mt-1 font-mono text-[11px] text-[#57534E]">
+              {modelState === 'ready'
+                ? workerActive
+                  ? 'Execution: Web Worker (Off-Thread)'
+                  : 'Execution: Main-Thread Fallback'
+                : 'Execution: Initializing…'}
             </p>
           </div>
 
@@ -746,11 +594,13 @@ export function ModelBench() {
               <Activity className="h-4 w-4 text-[#57534E]" aria-hidden="true" />
             </div>
             <p className="mt-2 text-sm font-semibold">
-              {micStatus === 'armed'
+              {monitorStatus === 'listening' ||
+              monitorStatus === 'calibrating' ||
+              monitorStatus === 'teaching'
                 ? 'Armed (Raw PCM, NS/AGC Off)'
-                : micStatus === 'recovering'
+                : monitorStatus === 'recovering'
                   ? 'Recovering Audio Device…'
-                  : micStatus === 'error'
+                  : monitorStatus === 'error'
                     ? 'Mic Unavailable'
                     : 'Hard-Muted (OS Mic Off)'}
             </p>
@@ -1030,7 +880,7 @@ export function ModelBench() {
                   <button
                     type="button"
                     onClick={startCalibration}
-                    disabled={micStatus !== 'armed' || calProgress !== null}
+                    disabled={monitorStatus !== 'listening' || calProgress !== null}
                     className="w-full rounded-lg border border-[#171717] bg-white px-3 py-2 text-xs font-semibold text-[#171717] hover:bg-[#F7F6F2] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {calProgress !== null
@@ -1056,7 +906,7 @@ export function ModelBench() {
                     <button
                       type="button"
                       onClick={startTeachCustom}
-                      disabled={micStatus !== 'armed' || teachProgress !== null}
+                      disabled={monitorStatus !== 'listening' || teachProgress !== null}
                       className="rounded-lg bg-[#0369A1] px-3 py-2 text-xs font-semibold text-white hover:bg-[#075985] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {teachProgress !== null ? `Listening ${teachProgress}%` : 'Teach 2s Sound'}
