@@ -1,0 +1,245 @@
+import { AudioClassifier, FilesetResolver, type AudioClassifierResult } from '@mediapipe/tasks-audio';
+import type { YamnetCategoryScore, YamnetFrame } from './types';
+
+export const YAMNET_SAMPLE_RATE = 16000;
+/** YAMNet receptive field is 0.975 seconds = 15,600 samples at 16 kHz. */
+export const YAMNET_WINDOW_SAMPLES = 15600;
+const LOCAL_WASM_ROOT = '/models';
+const LOCAL_MODEL_PATH = '/models/yamnet.tflite';
+
+/**
+ * Resamples mono PCM float audio from any browser rate (e.g. 48 kHz / 44.1 kHz)
+ * down to 16 kHz using linear interpolation with simple box-filter pre-averaging
+ * when downsampling by >= 2x to reduce aliasing.
+ */
+export function resampleTo16k(samples: Float32Array, sourceRate: number): Float32Array {
+  if (sourceRate === YAMNET_SAMPLE_RATE || samples.length === 0) {
+    return samples;
+  }
+  const ratio = sourceRate / YAMNET_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLength);
+
+  if (ratio >= 2) {
+    const halfStep = Math.floor(ratio / 2);
+    for (let i = 0; i < outLength; i++) {
+      const center = Math.floor(i * ratio);
+      const start = Math.max(0, center - halfStep);
+      const end = Math.min(samples.length - 1, center + halfStep);
+      let acc = 0;
+      for (let k = start; k <= end; k++) {
+        acc += samples[k];
+      }
+      out[i] = acc / (end - start + 1);
+    }
+    return out;
+  }
+
+  for (let i = 0; i < outLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[idx] ?? 0;
+    const b = samples[Math.min(samples.length - 1, idx + 1)] ?? a;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function extractFrameFromResults(
+  results: AudioClassifierResult[],
+  latencyMs: number,
+  timestampMs: number,
+  topK = 5,
+): YamnetFrame {
+  const scoresByLabel: Record<string, number> = {};
+
+  // Aggregate max score per class across all chunks returned for this buffer
+  for (const result of results) {
+    const categories = result.classifications?.[0]?.categories;
+    if (!categories) continue;
+    for (const cat of categories) {
+      const name = cat.categoryName || cat.displayName;
+      if (!name) continue;
+      const prev = scoresByLabel[name] ?? 0;
+      if (cat.score > prev) {
+        scoresByLabel[name] = cat.score;
+      }
+    }
+  }
+
+  const sorted: YamnetCategoryScore[] = Object.entries(scoresByLabel)
+    .map(([categoryName, score]) => ({ categoryName, score }))
+    .sort((a, b) => b.score - a.score);
+
+  return {
+    timestampMs,
+    latencyMs,
+    topCategories: sorted.slice(0, topK),
+    scoresByLabel,
+  };
+}
+
+export interface YamnetInitInfo {
+  loadTimeMs: number;
+  wasmRoot: string;
+  modelPath: string;
+}
+
+/**
+ * Self-hosted offline MediaPipe AudioClassifier wrapper running YAMNet (521 classes)
+ * entirely in local WebAssembly with zero external CDN dependencies.
+ */
+export class YamnetRunner {
+  private classifier: AudioClassifier | null = null;
+  private initPromise: Promise<YamnetInitInfo> | null = null;
+  private initInfo: YamnetInitInfo | null = null;
+
+  // Volatile RAM-only 16 kHz ring buffer (never persisted)
+  private ring = new Float32Array(YAMNET_WINDOW_SAMPLES);
+  private writeIndex = 0;
+  private filledSamples = 0;
+  private samplesSinceLastRun = 0;
+
+  isReady(): boolean {
+    return this.classifier !== null;
+  }
+
+  getInitInfo(): YamnetInitInfo | null {
+    return this.initInfo;
+  }
+
+  async init(): Promise<YamnetInitInfo> {
+    if (this.initInfo && this.classifier) {
+      return this.initInfo;
+    }
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+
+    this.initPromise = (async () => {
+      const t0 = performance.now();
+      const fileset = await FilesetResolver.forAudioTasks(LOCAL_WASM_ROOT);
+      const classifier = await AudioClassifier.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: LOCAL_MODEL_PATH,
+          delegate: 'CPU',
+        },
+        maxResults: 20,
+        scoreThreshold: 0.015,
+      });
+
+      this.classifier = classifier;
+      const info: YamnetInitInfo = {
+        loadTimeMs: Math.round(performance.now() - t0),
+        wasmRoot: LOCAL_WASM_ROOT,
+        modelPath: LOCAL_MODEL_PATH,
+      };
+      this.initInfo = info;
+      return info;
+    })();
+
+    try {
+      return await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      throw err;
+    }
+  }
+
+  resetRingBuffer(): void {
+    this.ring.fill(0);
+    this.writeIndex = 0;
+    this.filledSamples = 0;
+    this.samplesSinceLastRun = 0;
+  }
+
+  /**
+   * Pushes raw audio chunk into the 0.975s 16 kHz volatile ring buffer and runs
+   * YAMNet inference whenever `hopMs` (default 300ms) of fresh audio has accumulated.
+   */
+  pushAndMaybeClassify(
+    samples: Float32Array,
+    sampleRate: number,
+    timestampMs: number,
+    hopMs = 300,
+  ): YamnetFrame | null {
+    if (!this.classifier) return null;
+
+    const pcm16k = resampleTo16k(samples, sampleRate);
+    for (let i = 0; i < pcm16k.length; i++) {
+      this.ring[this.writeIndex] = pcm16k[i];
+      this.writeIndex = (this.writeIndex + 1) % YAMNET_WINDOW_SAMPLES;
+    }
+    this.filledSamples = Math.min(YAMNET_WINDOW_SAMPLES, this.filledSamples + pcm16k.length);
+    this.samplesSinceLastRun += pcm16k.length;
+
+    const hopSamples = Math.floor((hopMs / 1000) * YAMNET_SAMPLE_RATE);
+    if (this.filledSamples < YAMNET_WINDOW_SAMPLES || this.samplesSinceLastRun < hopSamples) {
+      return null;
+    }
+
+    this.samplesSinceLastRun = 0;
+    const ordered = new Float32Array(YAMNET_WINDOW_SAMPLES);
+    const tailLen = YAMNET_WINDOW_SAMPLES - this.writeIndex;
+    ordered.set(this.ring.subarray(this.writeIndex), 0);
+    ordered.set(this.ring.subarray(0, this.writeIndex), tailLen);
+
+    return this.classifyBuffer(ordered, YAMNET_SAMPLE_RATE, timestampMs);
+  }
+
+  /**
+   * Classifies an entire PCM audio clip directly through MediaPipe YAMNet WASM.
+   * Used for real-time ring windows, uploaded WAV/MP3 files, and automated self-tests.
+   */
+  classifyBuffer(
+    samples: Float32Array,
+    sampleRate: number,
+    timestampMs = performance.now(),
+  ): YamnetFrame {
+    if (!this.classifier) {
+      throw new Error('YamnetRunner not initialized. Call init() first.');
+    }
+
+    const pcm16k = resampleTo16k(samples, sampleRate);
+    const t0 = performance.now();
+    const results = this.classifier.classify(pcm16k, YAMNET_SAMPLE_RATE);
+    const latencyMs = Number((performance.now() - t0).toFixed(1));
+
+    return extractFrameFromResults(results, latencyMs, timestampMs);
+  }
+
+  /**
+   * Classifies a longer clip chunk-by-chunk, returning individual sliding
+   * YamnetFrame objects (needed for multi-frame rules like Alarm 2-frame check).
+   */
+  classifyChunks(
+    samples: Float32Array,
+    sampleRate: number,
+    startTimestampMs = performance.now(),
+  ): YamnetFrame[] {
+    if (!this.classifier) {
+      throw new Error('YamnetRunner not initialized. Call init() first.');
+    }
+
+    const pcm16k = resampleTo16k(samples, sampleRate);
+    const t0 = performance.now();
+    const results = this.classifier.classify(pcm16k, YAMNET_SAMPLE_RATE);
+    const totalLatencyMs = performance.now() - t0;
+    const perChunkLatency = Number((totalLatencyMs / Math.max(1, results.length)).toFixed(1));
+
+    return results.map((res, idx) =>
+      extractFrameFromResults([res], perChunkLatency, startTimestampMs + idx * 480),
+    );
+  }
+
+  dispose(): void {
+    if (this.classifier) {
+      this.classifier.close();
+      this.classifier = null;
+    }
+    this.initPromise = null;
+    this.initInfo = null;
+    this.resetRingBuffer();
+  }
+}

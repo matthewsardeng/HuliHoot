@@ -1,0 +1,187 @@
+import { describe, expect, it } from 'vitest';
+import {
+  analyzePcmFrame,
+  computeRoomBaseline,
+  cosineSimilarity,
+  createDefaultBaseline,
+  DSP_BAND_COUNT,
+  DSP_FFT_SIZE,
+  extractCustomFingerprint,
+  matchCustomFingerprint,
+  updateAdaptiveBaseline,
+} from '../dspEngine';
+import { analyzeClipDspFrames } from '../selfTestRunner';
+import {
+  generateAlarmBeep,
+  generateCustomMugClink,
+  generateDoorKnock,
+  generateFanNoise,
+  generateSilence,
+  mixPcm,
+} from '../syntheticFixtures';
+import { resampleTo16k, YAMNET_SAMPLE_RATE } from '../yamnetRunner';
+
+describe('dspEngine', () => {
+  it('subtracts steady fan/AC hum cleanly after 3-second per-band room calibration', () => {
+    const initial = createDefaultBaseline(-70);
+    const fanCal = generateFanNoise(3.0, 0.08, YAMNET_SAMPLE_RATE);
+    const calFrames = analyzeClipDspFrames(fanCal, YAMNET_SAMPLE_RATE, initial, 0);
+    const calibrated = computeRoomBaseline(calFrames, 3000, 3000);
+
+    // Subsequent identical steady fan noise should stay well below the +8 dB trigger SNR gate
+    const fanTest = generateFanNoise(1.2, 0.08, YAMNET_SAMPLE_RATE);
+    const testFrames = analyzeClipDspFrames(fanTest, YAMNET_SAMPLE_RATE, calibrated, 4000);
+    const maxSnr = Math.max(...testFrames.map((f) => f.effectiveSnrDb));
+
+    expect(calibrated.frameCount).toBeGreaterThan(20);
+    expect(calibrated.bandFloorDb.length).toBe(DSP_BAND_COUNT);
+    expect(maxSnr).toBeLessThan(5);
+  });
+
+  it('detects narrowband high-SNR appliance alarm beep on top of calibrated fan noise', () => {
+    const initial = createDefaultBaseline(-70);
+    const fanCal = generateFanNoise(2.5, 0.06, YAMNET_SAMPLE_RATE);
+    const calibrated = computeRoomBaseline(
+      analyzeClipDspFrames(fanCal, YAMNET_SAMPLE_RATE, initial, 0),
+      2500,
+    );
+
+    const mixed = mixPcm(
+      generateFanNoise(1.5, 0.06, YAMNET_SAMPLE_RATE),
+      generateAlarmBeep(1.5, 0.45, YAMNET_SAMPLE_RATE),
+    );
+    const frames = analyzeClipDspFrames(mixed, YAMNET_SAMPLE_RATE, calibrated, 3000);
+    const peakBandSnr = Math.max(...frames.map((f) => f.bandSnrDb));
+    const peakTonality = Math.max(...frames.map((f) => f.tonalityDb));
+
+    expect(peakBandSnr).toBeGreaterThan(15);
+    expect(peakTonality).toBeGreaterThan(12);
+  });
+
+  it('measures high crest factor for sharp door knocks vs low crest factor for steady fan', () => {
+    const base = createDefaultBaseline(-68);
+    const knockFrames = analyzeClipDspFrames(
+      generateDoorKnock(1.4, 0.8, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      1000,
+    );
+    const fanFrames = analyzeClipDspFrames(
+      generateFanNoise(1.4, 0.08, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      1000,
+    );
+
+    const maxKnockCrest = Math.max(...knockFrames.map((f) => f.crestFactorDb));
+    const avgFanCrest =
+      fanFrames.reduce((acc, f) => acc + f.crestFactorDb, 0) / fanFrames.length;
+
+    expect(maxKnockCrest).toBeGreaterThan(10);
+    expect(maxKnockCrest).toBeGreaterThan(avgFanCrest + 2);
+  });
+
+  it('flags clipping/saturation when audio hits full scale (>= 0.98)', () => {
+    const base = createDefaultBaseline(-65);
+    const clipped = new Float32Array(DSP_FFT_SIZE);
+    for (let i = 0; i < clipped.length; i++) {
+      clipped[i] = Math.sin((2 * Math.PI * 440 * i) / YAMNET_SAMPLE_RATE) * 0.995;
+    }
+    const clean = new Float32Array(DSP_FFT_SIZE);
+    for (let i = 0; i < clean.length; i++) {
+      clean[i] = Math.sin((2 * Math.PI * 440 * i) / YAMNET_SAMPLE_RATE) * 0.4;
+    }
+
+    expect(analyzePcmFrame(clipped, YAMNET_SAMPLE_RATE, base, 1000).isClipping).toBe(true);
+    expect(analyzePcmFrame(clean, YAMNET_SAMPLE_RATE, base, 1000).isClipping).toBe(false);
+  });
+
+  it('adapts baseline gently on quiet drift but ignores high-SNR transient spikes', () => {
+    const base = createDefaultBaseline(-60);
+    const knockFrames = analyzeClipDspFrames(
+      generateDoorKnock(1.0, 0.85, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      1000,
+    );
+    const loudestKnock = knockFrames.reduce((a, b) =>
+      b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+    );
+
+    const afterKnock = updateAdaptiveBaseline(base, loudestKnock, 0.1);
+    expect(afterKnock.floorRmsDb).toBe(base.floorRmsDb);
+
+    // Quiet ambient frame should move baseline slightly downward
+    const quietFrame = analyzePcmFrame(
+      generateSilence(0.1, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      2000,
+    );
+    const afterQuiet = updateAdaptiveBaseline(base, quietFrame, 0.1);
+    expect(afterQuiet.floorRmsDb).toBeLessThan(base.floorRmsDb);
+  });
+
+  it('extracts a 2-second 32-band custom fingerprint that matches target and rejects unrelated noise', () => {
+    const base = createDefaultBaseline(-68);
+    const teachPcm = generateCustomMugClink(2.0, 0.55, YAMNET_SAMPLE_RATE);
+    const teachFrames = analyzeClipDspFrames(teachPcm, YAMNET_SAMPLE_RATE, base, 1000);
+    const fp = extractCustomFingerprint(teachFrames, base, 'My Mug', 3000);
+
+    expect(fp.quality).toBe('good');
+    expect(fp.vector.length).toBe(DSP_BAND_COUNT);
+    expect(cosineSimilarity(fp.vector, fp.vector)).toBeCloseTo(1, 5);
+
+    // Match against another mug clink capture
+    const probeFrames = analyzeClipDspFrames(
+      generateCustomMugClink(1.6, 0.45, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      5000,
+    );
+    const bestTargetSim = Math.max(...probeFrames.map((f) => matchCustomFingerprint(f, base, fp)));
+    expect(bestTargetSim).toBeGreaterThanOrEqual(0.86);
+
+    // Reject unrelated low-frequency fan noise
+    const fanFrames = analyzeClipDspFrames(
+      generateFanNoise(1.6, 0.12, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      7000,
+    );
+    const bestFanSim = Math.max(...fanFrames.map((f) => matchCustomFingerprint(f, base, fp)));
+    expect(bestFanSim).toBeLessThan(0.7);
+  });
+
+  it('reports honest quality feedback when custom recording is too quiet or too short', () => {
+    const base = createDefaultBaseline(-60);
+    const silenceFrames = analyzeClipDspFrames(
+      generateSilence(1.5, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      base,
+      1000,
+    );
+    const quietFp = extractCustomFingerprint(silenceFrames, base, 'Quiet', 2500);
+    expect(quietFp.quality).toBe('too_quiet');
+
+    const shortFp = extractCustomFingerprint(silenceFrames.slice(0, 2), base, 'Short', 2600);
+    expect(shortFp.quality).toBe('too_short');
+  });
+
+  it('resamples 48 kHz and 44.1 kHz mono audio cleanly down to 16 kHz', () => {
+    const buf48 = new Float32Array(48000);
+    for (let i = 0; i < buf48.length; i++) {
+      buf48[i] = Math.sin((2 * Math.PI * 1000 * i) / 48000);
+    }
+    const resampled48 = resampleTo16k(buf48, 48000);
+    expect(resampled48.length).toBe(16000);
+    expect(Number.isNaN(resampled48[100])).toBe(false);
+
+    const buf441 = new Float32Array(44100);
+    for (let i = 0; i < buf441.length; i++) {
+      buf441[i] = Math.sin((2 * Math.PI * 1000 * i) / 44100);
+    }
+    const resampled441 = resampleTo16k(buf441, 44100);
+    expect(Math.abs(resampled441.length - 16000)).toBeLessThanOrEqual(2);
+  });
+});

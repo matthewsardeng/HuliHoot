@@ -1,0 +1,314 @@
+import { describe, expect, it } from 'vitest';
+import {
+  createDefaultBaseline,
+  DSP_BAND_COUNT,
+  extractCustomFingerprint,
+} from '../dspEngine';
+import { FALSE_ALARM_BUMP, HybridFusionEngine, SELF_MUTE_DURATION_MS } from '../fusionEngine';
+import { analyzeClipDspFrames } from '../selfTestRunner';
+import { generateCustomMugClink } from '../syntheticFixtures';
+import type { DspFrameMetrics, YamnetFrame } from '../types';
+import { YAMNET_SAMPLE_RATE } from '../yamnetRunner';
+
+function makeDsp(overrides: Partial<DspFrameMetrics> = {}): DspFrameMetrics {
+  return {
+    timestampMs: 10_000,
+    rmsDb: -32,
+    peak: 0.35,
+    isClipping: false,
+    crestFactorDb: 11,
+    tonalityDb: 14,
+    bandDb: new Float32Array(DSP_BAND_COUNT).fill(-45),
+    rmsSnrDb: 16,
+    bandSnrDb: 18,
+    effectiveSnrDb: 18,
+    floorRmsDb: -50,
+    ...overrides,
+  };
+}
+
+function makeYamnet(scores: Record<string, number>, timestampMs = 10_000): YamnetFrame {
+  const topCategories = Object.entries(scores)
+    .map(([categoryName, score]) => ({ categoryName, score }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+  return {
+    timestampMs,
+    latencyMs: 18,
+    topCategories,
+    scoresByLabel: scores,
+  };
+}
+
+describe('HybridFusionEngine', () => {
+  const baseline = createDefaultBaseline(-60);
+
+  it('rejects steady low-SNR background frames even with borderline YAMNet scores', () => {
+    const engine = new HybridFusionEngine();
+    const res = engine.evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ effectiveSnrDb: 3.5, rmsSnrDb: 3.0, bandSnrDb: 3.5 }),
+      baseline,
+      yamnet: makeYamnet({ Knock: 0.55 }),
+      customFingerprint: null,
+    });
+    expect(res.alert).toBeNull();
+    expect(res.evaluations.knock.passed).toBe(false);
+  });
+
+  it('requires 2 consecutive frames for moderate alarm scores, or 1 frame for >= 0.65', () => {
+    const engine = new HybridFusionEngine();
+    const dsp = makeDsp({ tonalityDb: 16, effectiveSnrDb: 20 });
+
+    // Frame 1 at 0.40 -> should wait for confirmation
+    const f1 = engine.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ 'Beep, bleep': 0.4 }, 10_000),
+      customFingerprint: null,
+    });
+    expect(f1.alert).toBeNull();
+    expect(f1.evaluations.alarm.reason).toContain('1/2');
+
+    // Frame 2 at 0.41 -> should confirm and fire alarm
+    const f2 = engine.evaluate({
+      nowMs: 10_400,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ 'Beep, bleep': 0.41 }, 10_400),
+      customFingerprint: null,
+    });
+    expect(f2.alert?.triggerId).toBe('alarm');
+
+    // Fresh engine with single high-confidence 0.72 smoke alarm fires immediately
+    const engine2 = new HybridFusionEngine();
+    const high = engine2.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.72 }, 10_000),
+      customFingerprint: null,
+    });
+    expect(high.alert?.triggerId).toBe('alarm');
+  });
+
+  it('detects DSP double-knock impulses (150–800ms) while rejecting a single isolated micro-bump', () => {
+    const engine = new HybridFusionEngine();
+    const silentYamnet = makeYamnet({ Silence: 0.9 }, 10_000);
+
+    // Single sharp bump should NOT trigger
+    const first = engine.evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ timestampMs: 10_000, crestFactorDb: 12.5, tonalityDb: 7, effectiveSnrDb: 18 }),
+      baseline,
+      yamnet: silentYamnet,
+      customFingerprint: null,
+    });
+    expect(first.alert).toBeNull();
+
+    // Second sharp bump 300ms later SHOULD trigger DSP Double-Pulse knock
+    const second = engine.evaluate({
+      nowMs: 10_300,
+      dsp: makeDsp({ timestampMs: 10_300, crestFactorDb: 12.2, tonalityDb: 6, effectiveSnrDb: 18 }),
+      baseline,
+      yamnet: silentYamnet,
+      customFingerprint: null,
+    });
+    expect(second.alert?.triggerId).toBe('knock');
+    expect(second.alert?.matchedLabel).toBe('DSP Double-Pulse');
+  });
+
+  it('tightens confidence thresholds by +0.10 and exposes status badge during background Music', () => {
+    const engine = new HybridFusionEngine();
+    // 0.46 Doorbell normally passes (>= 0.40) in quiet room, but fails (+0.10 -> 0.50) during Music
+    const underMusic = engine.evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ tonalityDb: 14, effectiveSnrDb: 18 }),
+      baseline,
+      yamnet: makeYamnet({ Doorbell: 0.46, Music: 0.58 }),
+      customFingerprint: null,
+    });
+    expect(underMusic.suppression.active).toBe(true);
+    expect(underMusic.suppression.reason).toContain('Background music');
+    expect(underMusic.alert).toBeNull();
+
+    // Without Music, the exact same 0.46 Doorbell passes cleanly
+    const withoutMusic = engine.evaluate({
+      nowMs: 10_500,
+      dsp: makeDsp({ tonalityDb: 14, effectiveSnrDb: 18 }),
+      baseline,
+      yamnet: makeYamnet({ Doorbell: 0.46 }),
+      customFingerprint: null,
+    });
+    expect(withoutMusic.suppression.active).toBe(false);
+    expect(withoutMusic.alert?.triggerId).toBe('doorbell');
+  });
+
+  it('enforces 4-second per-trigger cooldown to prevent alert spam', () => {
+    const engine = new HybridFusionEngine();
+    const yamnet = makeYamnet({ Knock: 0.75 });
+    const dsp = makeDsp({ crestFactorDb: 12, effectiveSnrDb: 18 });
+
+    const first = engine.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet,
+      customFingerprint: null,
+    });
+    expect(first.alert?.triggerId).toBe('knock');
+
+    // 2 seconds later -> suppressed by 4s cooldown
+    const duringCooldown = engine.evaluate({
+      nowMs: 12_000,
+      dsp,
+      baseline,
+      yamnet,
+      customFingerprint: null,
+    });
+    expect(duringCooldown.alert).toBeNull();
+
+    // 4.1 seconds later -> fires again
+    const afterCooldown = engine.evaluate({
+      nowMs: 14_100,
+      dsp,
+      baseline,
+      yamnet,
+      customFingerprint: null,
+    });
+    expect(afterCooldown.alert?.triggerId).toBe('knock');
+  });
+
+  it('blocks feedback loops during the 1.5-second self-mute gate', () => {
+    const engine = new HybridFusionEngine();
+    engine.activateSelfMute(20_000);
+
+    const muted = engine.evaluate({
+      nowMs: 20_500,
+      dsp: makeDsp({ tonalityDb: 16, effectiveSnrDb: 22 }),
+      baseline,
+      yamnet: makeYamnet({ Doorbell: 0.9 }),
+      customFingerprint: null,
+    });
+    expect(muted.selfMuted).toBe(true);
+    expect(muted.alert).toBeNull();
+
+    const afterMute = engine.evaluate({
+      nowMs: 20_000 + SELF_MUTE_DURATION_MS + 50,
+      dsp: makeDsp({ tonalityDb: 16, effectiveSnrDb: 22 }),
+      baseline,
+      yamnet: makeYamnet({ Doorbell: 0.9 }),
+      customFingerprint: null,
+    });
+    expect(afterMute.selfMuted).toBe(false);
+    expect(afterMute.alert?.triggerId).toBe('doorbell');
+  });
+
+  it('raises trigger threshold by +0.08 on 1-tap False Alarm feedback', () => {
+    const engine = new HybridFusionEngine();
+    const dsp = makeDsp({ crestFactorDb: 12, effectiveSnrDb: 18 });
+    const borderlineKnock = makeYamnet({ Knock: 0.46 });
+
+    // Initially passes (0.46 >= 0.42)
+    expect(
+      engine.evaluate({
+        nowMs: 10_000,
+        dsp,
+        baseline,
+        yamnet: borderlineKnock,
+        customFingerprint: null,
+      }).alert?.triggerId,
+    ).toBe('knock');
+
+    // User clicks "False alarm?" -> threshold jumps 0.42 -> 0.50
+    const nextOffset = engine.recordFalseAlarm('knock');
+    expect(nextOffset).toBe(FALSE_ALARM_BUMP);
+
+    // After cooldown expires, the same 0.46 score is now blocked
+    const afterTuning = engine.evaluate({
+      nowMs: 16_000,
+      dsp,
+      baseline,
+      yamnet: borderlineKnock,
+      customFingerprint: null,
+    });
+    expect(afterTuning.alert).toBeNull();
+    expect(afterTuning.evaluations.knock.effectiveThreshold).toBeCloseTo(0.5, 2);
+  });
+
+  it('keeps Attention (Clap / Call) opt-in by default and fires once enabled', () => {
+    const engine = new HybridFusionEngine();
+    const clap = makeYamnet({ Clapping: 0.85 });
+    const dsp = makeDsp({ crestFactorDb: 11, effectiveSnrDb: 18 });
+
+    expect(
+      engine.evaluate({ nowMs: 10_000, dsp, baseline, yamnet: clap, customFingerprint: null }).alert,
+    ).toBeNull();
+
+    engine.setTriggerEnabled('attention', true);
+    expect(
+      engine.evaluate({ nowMs: 10_500, dsp, baseline, yamnet: clap, customFingerprint: null }).alert
+        ?.triggerId,
+    ).toBe('attention');
+  });
+
+  it('matches custom 32-band fingerprint in hybrid fusion when cosine similarity >= 0.86 and SNR >= 10 dB', () => {
+    const quietBase = createDefaultBaseline(-68);
+    const teachPcm = generateCustomMugClink(2.0, 0.55, YAMNET_SAMPLE_RATE);
+    const teachFrames = analyzeClipDspFrames(teachPcm, YAMNET_SAMPLE_RATE, quietBase, 1000);
+    const fp = extractCustomFingerprint(teachFrames, quietBase, 'Mug Clink', 3000);
+
+    const probeFrames = analyzeClipDspFrames(
+      generateCustomMugClink(1.6, 0.5, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      quietBase,
+      5000,
+    );
+    const strongestProbe = probeFrames.reduce((a, b) =>
+      b.effectiveSnrDb > a.effectiveSnrDb ? b : a,
+    );
+
+    const engine = new HybridFusionEngine();
+    const res = engine.evaluate({
+      nowMs: 6000,
+      dsp: strongestProbe,
+      baseline: quietBase,
+      yamnet: makeYamnet({ Doorbell: 0.65, Ringtone: 0.55 }, 6000),
+      customFingerprint: fp,
+    });
+
+    expect(res.customSimilarity).toBeGreaterThanOrEqual(0.86);
+    expect(res.alert?.triggerId).toBe('custom');
+    expect(res.alert?.label).toBe('Mug Clink');
+  });
+
+  it('disambiguates AudioSet parent "Alarm" so Telephone/Doorbell rings report doorbell while real smoke/beeps stay alarm', () => {
+    const dsp = makeDsp({ tonalityDb: 18, effectiveSnrDb: 24 });
+
+    // Real YAMNet phone/doorbell output co-activates parent "Alarm"
+    const engine1 = new HybridFusionEngine();
+    const ringRes = engine1.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet({ Telephone: 0.96, Ringtone: 0.91, Alarm: 0.94 }, 10_000),
+      customFingerprint: null,
+    });
+    expect(ringRes.alert?.triggerId).toBe('doorbell');
+
+    // Real smoke alarm / beep retains top safety priority even if Bell also scores
+    const engine2 = new HybridFusionEngine();
+    const smokeRes = engine2.evaluate({
+      nowMs: 10_000,
+      dsp,
+      baseline,
+      yamnet: makeYamnet(
+        { 'Smoke detector, smoke alarm': 0.72, Alarm: 0.88, Bell: 0.48 },
+        10_000,
+      ),
+      customFingerprint: null,
+    });
+    expect(smokeRes.alert?.triggerId).toBe('alarm');
+  });
+});

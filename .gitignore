@@ -1,0 +1,14 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Editor & OS
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+
+# Test / verification temp outputs
+coverage/
+.tmp-verify/
