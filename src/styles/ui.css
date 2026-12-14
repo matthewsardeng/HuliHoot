@@ -395,21 +395,13 @@
   color: var(--accent-alarm);
 }
 
-/* Profile switcher rail with scroll peek cue */
+/* Profile switcher rail — wraps cleanly so Save is never clipped */
 .hoot-profile-rail {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
   padding-block: 2px;
-  padding-inline-end: var(--space-6);
-  -webkit-overflow-scrolling: touch;
-}
-
-.hoot-profile-rail::-webkit-scrollbar {
-  display: none;
 }
 
 .hoot-chip {

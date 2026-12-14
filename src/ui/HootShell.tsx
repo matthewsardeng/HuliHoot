@@ -32,11 +32,6 @@ function readStoredTheme(): ThemeMode | null {
   }
 }
 
-function systemTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'light';
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
-
 function readInitialPairCode(): string {
   if (typeof window === 'undefined') return '';
   return new URLSearchParams(window.location.search).get('pair')?.trim().toUpperCase() ?? '';
@@ -51,8 +46,7 @@ interface HootShellProps {
 export function HootShell({ controller }: HootShellProps) {
   const snapshot = useHootState(controller);
   const { actions } = controller;
-  const [storedTheme, setStoredTheme] = useState<ThemeMode | null>(readStoredTheme);
-  const theme = storedTheme ?? systemTheme();
+  const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme() ?? 'light');
   const [initialPairCode] = useState<string>(readInitialPairCode);
   const [panel, setPanel] = useState<HootPanel>(() => (initialPairCode ? 'pair' : null));
   const [legalTab, setLegalTab] = useState<LegalTab>('terms');
@@ -68,15 +62,15 @@ export function HootShell({ controller }: HootShellProps) {
   }, [snapshot.standbyActive]);
 
   useEffect(() => {
-    applyTheme(storedTheme);
-  }, [storedTheme]);
+    applyTheme(theme);
+  }, [theme]);
 
   useEffect(() => {
     applyAccent(snapshot.accentColor);
   }, [snapshot.accentColor]);
 
   const changeTheme = (next: ThemeMode) => {
-    setStoredTheme(next);
+    setTheme(next);
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, next);
     } catch {
