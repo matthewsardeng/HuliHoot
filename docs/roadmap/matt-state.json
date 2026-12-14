@@ -22,10 +22,10 @@
     {
       "id": "M3",
       "title": "Privacy-First Supabase Integration + LiveHootAdapter",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T19:11:42+08:00",
+      "commit": "bb5694e",
+      "notes": "Rechecked M1/M2 (fixed SoundMonitor monotonic-to-epoch timestamp/ID normalization); added 001_hoot_privacy_schema.sql (RLS + vector_32 check + delete_my_account RPC; supabase db push documented in supabase/README.md), AccountSync consent/Guest Mode gating, and LiveHootAdapter. pnpm typecheck, vitest (59/59), vite build, and verify:model (0 external requests, 8/8, offline reload OK) PASS."
     },
     {
       "id": "M4",
