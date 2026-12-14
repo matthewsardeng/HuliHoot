@@ -1,0 +1,350 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AlertDispatcher } from '../../alerts/alertDispatcher';
+import { DSP_BAND_COUNT, DSP_FFT_SIZE } from '../../audio/dspEngine';
+import type { MicStreamCallbacks } from '../../audio/micStream';
+import { generateDoorKnock } from '../../audio/syntheticFixtures';
+import type { CustomFingerprint, YamnetFrame } from '../../audio/types';
+import { HootDb } from '../../storage/hootDb';
+import { AccountSync } from '../../supabase/accountSync';
+import type { HootSupabaseGateway } from '../../supabase/client';
+import type { YamnetLike } from '../audioPipeline';
+import { LiveHootAdapter } from '../liveAdapter';
+import { SoundMonitor, type MicController } from '../soundMonitor';
+
+class FakeMic implements MicController {
+  private armed = false;
+  private readonly callbacks: MicStreamCallbacks;
+
+  constructor(callbacks: MicStreamCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  isArmed(): boolean {
+    return this.armed;
+  }
+
+  async arm(): Promise<void> {
+    this.armed = true;
+    this.callbacks.onStatusChange?.('armed');
+  }
+
+  async disarm(): Promise<void> {
+    this.armed = false;
+    this.callbacks.onStatusChange?.('idle');
+  }
+
+  emitPcm(samples: Float32Array, sampleRate: number, timestampMs: number): void {
+    this.callbacks.onPcmChunk(samples, sampleRate, timestampMs);
+  }
+}
+
+function createFakeYamnet(): YamnetLike {
+  let ready = false;
+  return {
+    isReady: () => ready,
+    init: async () => {
+      ready = true;
+      return { loadTimeMs: 3, wasmRoot: '/models', modelPath: '/models/yamnet.tflite' };
+    },
+    resetRingBuffer: () => {},
+    pushAndMaybeClassify: (
+      _samples: Float32Array,
+      _sampleRate: number,
+      timestampMs: number,
+    ): YamnetFrame | null => {
+      if (!ready) return null;
+      return {
+        timestampMs,
+        latencyMs: 4.2,
+        topCategories: [{ categoryName: 'Silence', score: 0.8 }],
+        scoresByLabel: { Silence: 0.8 },
+      };
+    },
+    classifyChunks: () => [],
+    dispose: () => {
+      ready = false;
+    },
+  };
+}
+
+function createSilentSoundMonitor(): { monitor: SoundMonitor; getMic: () => FakeMic | null } {
+  let micRef: FakeMic | null = null;
+  const monitor = new SoundMonitor({
+    workerFactory: () => {
+      throw new Error('Use main thread in unit test');
+    },
+    micFactory: (cb) => {
+      micRef = new FakeMic(cb);
+      return micRef;
+    },
+    yamnetFactory: () => createFakeYamnet(),
+    telemetryThrottleMs: 0,
+  });
+  return { monitor, getMic: () => micRef };
+}
+
+function feedKnock(mic: FakeMic, startMs: number): number {
+  const pcm = generateDoorKnock(1.5, 0.85, 48000);
+  let ts = startMs;
+  for (let off = 0; off + DSP_FFT_SIZE <= pcm.length; off += DSP_FFT_SIZE) {
+    const chunk = new Float32Array(pcm.subarray(off, off + DSP_FFT_SIZE));
+    ts += (DSP_FFT_SIZE / 48000) * 1000;
+    mic.emitPcm(chunk, 48000, ts);
+  }
+  return ts;
+}
+
+function createMockGateway(): HootSupabaseGateway {
+  return {
+    getSession: vi.fn(async () => ({ id: 'u-1', email: 'matt@hoot.app' })),
+    onAuthStateChange: vi.fn(() => () => {}),
+    signInWithPassword: vi.fn(async (email: string) => ({
+      user: { id: 'u-1', email },
+      error: null,
+    })),
+    signUp: vi.fn(async (email: string) => ({
+      user: { id: 'u-1', email },
+      needsConfirmation: false,
+      error: null,
+    })),
+    signOut: vi.fn(async () => ({ error: null })),
+    fetchPreferences: vi.fn(async () => null),
+    upsertPreferences: vi.fn(async () => undefined),
+    fetchAlertLogs: vi.fn(async () => []),
+    upsertAlertLog: vi.fn(async () => undefined),
+    updateAlertFalseAlarm: vi.fn(async () => undefined),
+    deleteAllAlertLogs: vi.fn(async () => undefined),
+    fetchCustomVector: vi.fn(async () => null),
+    upsertCustomVector: vi.fn(async () => undefined),
+    deleteCustomVectors: vi.fn(async () => undefined),
+    deleteMyAccount: vi.fn(async () => undefined),
+  };
+}
+
+describe('LiveHootAdapter', () => {
+  it('hydrates from HootDb without clobbering earlier user edits', async () => {
+    const db = new HootDb({ indexedDB: null });
+    const fp: CustomFingerprint = {
+      id: 'fp-saved',
+      label: 'Microwave Beep',
+      createdAtMs: 1_750_000_000_000,
+      vector: Array.from({ length: DSP_BAND_COUNT }, (_, i) => (i === 18 ? 0.9 : 0.05)),
+      peakSnrDb: 20,
+      activeFrameCount: 20,
+      quality: 'good',
+      qualityMessage: 'Clear sound captured.',
+    };
+    await db.savePreferences({
+      presetId: 'fan_ac',
+      outputMode: 'chime',
+      sensitivityOffsets: { knock: 0.08 },
+    });
+    await db.saveCustomFingerprint(fp);
+
+    const { monitor } = createSilentSoundMonitor();
+    const adapter = new LiveHootAdapter({
+      monitor,
+      db,
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    // User changes preset immediately before async hydration finishes
+    adapter.actions.setPreset('noisy_cafe');
+    await adapter.whenHydrated();
+
+    const snap = adapter.getSnapshot();
+    expect(snap.isMock).toBe(false);
+    expect(snap.presetId).toBe('noisy_cafe');
+    expect(snap.outputMode).toBe('chime');
+    expect(snap.sensitivityOffsets.knock).toBe(0.08);
+    expect(snap.customFingerprint?.label).toBe('Microwave Beep');
+    adapter.dispose();
+  });
+
+  it('flows real alerts to HootDb and AlertDispatcher, handles false-alarm clamp Undo, and blocks cloud writes without consent', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = new HootDb({ indexedDB: null });
+    const gateway = createMockGateway();
+    const accountSync = new AccountSync({ gateway });
+    const { monitor, getMic } = createSilentSoundMonitor();
+    const vibrateMock = vi.fn(() => true);
+    const selfMuteSpy = vi.spyOn(monitor, 'activateSelfMute');
+
+    const dispatcher = new AlertDispatcher({
+      onSelfMute: (ms) => monitor.activateSelfMute(ms),
+      env: {
+        document: null,
+        NotificationCtor: null,
+        vibrate: vibrateMock,
+        createAudioContext: null,
+      },
+    });
+
+    const adapter = new LiveHootAdapter({
+      monitor,
+      db,
+      dispatcher,
+      accountSync,
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    expect(adapter.getSnapshot().account.status).toBe('authenticated');
+    expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(false);
+
+    await adapter.actions.arm();
+    feedKnock(getMic()!, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const snapAfterAlert = adapter.getSnapshot();
+    expect(snapAfterAlert.activeAlert?.triggerId).toBe('knock');
+    expect(snapAfterAlert.recentAlerts).toHaveLength(1);
+    expect(vibrateMock).toHaveBeenCalledTimes(1);
+    expect((await db.loadAlerts())).toHaveLength(1);
+    expect(gateway.upsertAlertLog).not.toHaveBeenCalled();
+
+    // Test exact reversal at the +0.20 clamp boundary
+    adapter.actions.setSensitivityOffset('knock', 0.18);
+    const alertId = snapAfterAlert.activeAlert!.id;
+    adapter.actions.markFalseAlarm(alertId);
+    expect(adapter.getSnapshot().sensitivityOffsets.knock).toBe(0.2);
+    expect(adapter.getSnapshot().activeAlert?.markedFalseAlarm).toBe(true);
+
+    adapter.actions.undoFalseAlarm(alertId);
+    expect(adapter.getSnapshot().sensitivityOffsets.knock).toBe(0.18);
+    expect(adapter.getSnapshot().activeAlert?.markedFalseAlarm).toBe(false);
+    expect(gateway.upsertPreferences).not.toHaveBeenCalled();
+    expect(gateway.updateAlertFalseAlarm).not.toHaveBeenCalled();
+
+    // Opt in to cloud sync and verify subsequent writes succeed
+    await adapter.actions.setCloudSyncConsent(true);
+    expect(gateway.upsertPreferences).toHaveBeenCalled();
+    expect(gateway.upsertAlertLog).toHaveBeenCalledTimes(1);
+
+    expect(selfMuteSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+    adapter.dispose();
+  });
+
+  it('coalesces telemetry bursts via requestAnimationFrame and cleans up on dispose', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const scheduled = new Map<number, () => void>();
+    let nextId = 1;
+    const cancelSpy = vi.fn((id: number) => {
+      scheduled.delete(id);
+    });
+
+    const { monitor, getMic } = createSilentSoundMonitor();
+    const adapter = new LiveHootAdapter({
+      monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      scheduleFrame: (cb) => {
+        const id = nextId++;
+        scheduled.set(id, cb);
+        return id;
+      },
+      cancelFrame: cancelSpy,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    await adapter.actions.arm();
+
+    let notifications = 0;
+    const unsub = adapter.subscribe(() => {
+      notifications += 1;
+    });
+
+    const quietChunk = new Float32Array(DSP_FFT_SIZE).fill(0.001);
+    const mic = getMic()!;
+    mic.emitPcm(quietChunk, 16000, 1000);
+    mic.emitPcm(quietChunk, 16000, 1100);
+    mic.emitPcm(quietChunk, 16000, 1200);
+
+    expect(notifications).toBe(0);
+    expect(scheduled.size).toBe(1);
+
+    const frameCb = Array.from(scheduled.values())[0];
+    scheduled.clear();
+    frameCb();
+    expect(notifications).toBe(1);
+
+    // Queue another frame and ensure dispose cancels it cleanly
+    cancelSpy.mockClear();
+    mic.emitPcm(quietChunk, 16000, 1400);
+    expect(scheduled.size).toBe(1);
+    unsub();
+    adapter.dispose();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(scheduled.size).toBe(0);
+    warnSpy.mockRestore();
+  });
+
+  it('runs Guest Mode end-to-end with standby wake lock, simulated alerts, export, and clearLocalAlerts', async () => {
+    const db = new HootDb({ indexedDB: null });
+    const releaseMock = vi.fn(async () => undefined);
+    const wakeLockApi = {
+      request: vi.fn(async () => ({
+        released: false,
+        release: releaseMock,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })),
+    };
+
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db,
+      dispatcher: new AlertDispatcher({
+        env: {
+          document: null,
+          NotificationCtor: null,
+          vibrate: null,
+          wakeLock: wakeLockApi,
+        },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    expect(adapter.getSnapshot().account.configured).toBe(false);
+    expect(adapter.getSnapshot().account.status).toBe('guest');
+
+    await adapter.actions.setStandbyActive(true);
+    expect(adapter.getSnapshot().standbyActive).toBe(true);
+    expect(adapter.getSnapshot().wakeLockActive).toBe(true);
+
+    adapter.actions.triggerSimulatedAlert('doorbell');
+    expect(adapter.getSnapshot().activeAlert?.triggerId).toBe('doorbell');
+    expect(adapter.getSnapshot().activeAlert?.simulated).toBe(true);
+
+    const exported = JSON.parse(await adapter.actions.exportUserData()) as {
+      note: string;
+      local: { recentAlerts: unknown[] };
+    };
+    expect(exported.note).toMatch(/no raw audio/i);
+    expect(exported.local.recentAlerts).toHaveLength(1);
+
+    await adapter.actions.clearLocalAlerts();
+    expect(adapter.getSnapshot().recentAlerts).toHaveLength(0);
+    expect(adapter.getSnapshot().activeAlert).toBeNull();
+
+    adapter.actions.disarm();
+    expect(adapter.getSnapshot().standbyActive).toBe(false);
+    expect(adapter.getSnapshot().wakeLockActive).toBe(false);
+    adapter.dispose();
+  });
+});

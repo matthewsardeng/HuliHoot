@@ -397,4 +397,64 @@ describe('SoundMonitor', () => {
     warnSpy.mockRestore();
     await monitor.dispose();
   });
+
+  it('normalizes monotonic PCM timestamps to Unix epoch ms and assigns unique IDs on alerts, baselines, and fingerprints', async () => {
+    let micRef: FakeMicController | null = null;
+    const monitor = new SoundMonitor({
+      workerFactory: () => {
+        throw new Error('Force fallback');
+      },
+      micFactory: (cb) => {
+        micRef = new FakeMicController(cb);
+        return micRef;
+      },
+      yamnetFactory: () => createFakeYamnetDeps(),
+      telemetryThrottleMs: 0,
+    });
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await monitor.init();
+    await monitor.arm();
+
+    const calPromise = monitor.calibrateRoom(3000);
+    const afterCalTs = feedClipToMic(
+      micRef!,
+      generateFanNoise(3.3, 0.08, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      1000,
+    );
+    const baseline = await calPromise;
+    expect(baseline).not.toBeNull();
+    expect(baseline!.calibratedAtMs).toBeGreaterThanOrEqual(1_000_000_000_000);
+    expect(monitor.getState().calibration.calibratedAtMs).toBeGreaterThanOrEqual(1_000_000_000_000);
+
+    const teachPromise = monitor.startTeachSound('Desk Bell', 2000);
+    const afterTeachTs = feedClipToMic(
+      micRef!,
+      generateCustomMugClink(2.3, 0.55, YAMNET_SAMPLE_RATE),
+      YAMNET_SAMPLE_RATE,
+      afterCalTs + 200,
+    );
+    const fp = await teachPromise;
+    expect(fp).not.toBeNull();
+    expect(fp!.createdAtMs).toBeGreaterThanOrEqual(1_000_000_000_000);
+
+    const alerts: AlertEvent[] = [];
+    monitor.onAlert((a) => alerts.push(a));
+    const ts1 = feedClipToMic(
+      micRef!,
+      generateDoorKnock(1.5, 0.85, 48000),
+      48000,
+      afterTeachTs + 2000,
+    );
+    feedClipToMic(micRef!, generateDoorKnock(1.5, 0.85, 48000), 48000, ts1 + 5000);
+
+    expect(alerts.length).toBeGreaterThanOrEqual(2);
+    expect(alerts[0].timestampMs).toBeGreaterThanOrEqual(1_000_000_000_000);
+    expect(alerts[1].timestampMs).toBeGreaterThanOrEqual(1_000_000_000_000);
+    expect(alerts[0].id).not.toBe(alerts[1].id);
+
+    warnSpy.mockRestore();
+    await monitor.dispose();
+  });
 });

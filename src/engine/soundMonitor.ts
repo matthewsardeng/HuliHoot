@@ -117,6 +117,19 @@ function toTransferableFloat32(samples: Float32Array): Float32Array {
   return samples.slice();
 }
 
+const MIN_EPOCH_MS = 1_000_000_000_000;
+
+function normalizeEpochMs(value: number): number {
+  return Number.isFinite(value) && value >= MIN_EPOCH_MS ? Math.round(value) : Date.now();
+}
+
+function createUniqueId(prefix: string, seq: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${seq}`;
+}
+
 /**
  * Deep acoustic facade coordinating MicStreamManager, off-thread audioWorker
  * (with automatic main-thread fallback), room calibration, 2s custom teach,
@@ -153,6 +166,7 @@ export class SoundMonitor {
   private pendingTelemetryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTelemetryNotifyMs = -Infinity;
   private lastSeenAlertId: string | null = null;
+  private emittedIdSeq = 0;
 
   constructor(options: SoundMonitorOptions = {}) {
     this.options = options;
@@ -886,27 +900,38 @@ export class SoundMonitor {
   private handleTelemetry(payload: TelemetryPayload): void {
     if (this.disposed) return;
 
-    const alert = payload.decision?.alert ?? null;
-    const isNewAlert = alert !== null && alert.id !== this.lastSeenAlertId;
-    if (isNewAlert && alert) {
-      this.lastSeenAlertId = alert.id;
+    const rawAlert = payload.decision?.alert ?? null;
+    const isNewAlert = rawAlert !== null && rawAlert.id !== this.lastSeenAlertId;
+    let normalizedAlert: AlertEvent | null = null;
+    if (isNewAlert && rawAlert) {
+      this.lastSeenAlertId = rawAlert.id;
+      normalizedAlert = {
+        ...rawAlert,
+        id: createUniqueId('evt', ++this.emittedIdSeq),
+        timestampMs: normalizeEpochMs(rawAlert.timestampMs),
+      };
     }
+
+    const decision =
+      normalizedAlert && payload.decision
+        ? { ...payload.decision, alert: normalizedAlert }
+        : payload.decision;
 
     const nextPartial: Partial<SoundMonitorState> = {
       liveDsp: payload.dsp,
       baseline: payload.baseline,
       liveYamnet: payload.yamnet,
-      liveDecision: payload.decision,
+      liveDecision: decision,
       calibration: {
         ...this.state.calibration,
         floorRmsDb: payload.baseline.floorRmsDb,
       },
-      ...(isNewAlert && alert ? { latestAlert: alert } : {}),
+      ...(normalizedAlert ? { latestAlert: normalizedAlert } : {}),
     };
 
-    if (isNewAlert && alert) {
+    if (normalizedAlert) {
       this.patchImmediate(nextPartial);
-      this.alertListeners.forEach((cb) => cb(alert));
+      this.alertListeners.forEach((cb) => cb(normalizedAlert));
       return;
     }
 
@@ -954,17 +979,22 @@ export class SoundMonitor {
     this.pendingCalibration = null;
     if (pending?.timerId) clearTimeout(pending.timerId);
 
+    const normalizedBaseline: RoomBaseline = {
+      ...baseline,
+      calibratedAtMs: normalizeEpochMs(baseline.calibratedAtMs),
+    };
+
     this.patchImmediate({
       status: this.mic?.isArmed() ? 'listening' : 'idle',
-      baseline,
+      baseline: normalizedBaseline,
       calibration: {
         active: false,
         progress: 1,
-        floorRmsDb: baseline.floorRmsDb,
-        calibratedAtMs: baseline.calibratedAtMs,
+        floorRmsDb: normalizedBaseline.floorRmsDb,
+        calibratedAtMs: normalizedBaseline.calibratedAtMs,
       },
     });
-    pending?.resolve(baseline);
+    pending?.resolve(normalizedBaseline);
   }
 
   private handleTeachProgress(progress: number): void {
@@ -980,17 +1010,26 @@ export class SoundMonitor {
     this.pendingTeach = null;
     if (pending?.timerId) clearTimeout(pending.timerId);
 
+    const normalizedFp: CustomFingerprint = {
+      ...fp,
+      id:
+        fp.createdAtMs < MIN_EPOCH_MS
+          ? createUniqueId('fp', ++this.emittedIdSeq)
+          : fp.id,
+      createdAtMs: normalizeEpochMs(fp.createdAtMs),
+    };
+
     this.patchImmediate({
       status: this.mic?.isArmed() ? 'listening' : 'idle',
-      customFingerprint: fp.quality === 'good' ? fp : this.state.customFingerprint,
+      customFingerprint: normalizedFp.quality === 'good' ? normalizedFp : this.state.customFingerprint,
       teach: {
         active: false,
         progress: 1,
-        label: fp.label,
-        lastResult: fp,
+        label: normalizedFp.label,
+        lastResult: normalizedFp,
       },
     });
-    pending?.resolve(fp);
+    pending?.resolve(normalizedFp);
   }
 
   private cancelCalibrationOnly(): void {

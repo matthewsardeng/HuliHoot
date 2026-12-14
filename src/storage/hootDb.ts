@@ -40,6 +40,7 @@ export interface StoredLocalPreferences {
   enabledTriggers: Record<TriggerId, boolean>;
   sensitivityOffsets: SensitivityOffsets;
   baseline: RoomBaseline;
+  cloudSyncConsent: boolean;
   updatedAtMs: number;
 }
 
@@ -49,6 +50,7 @@ export interface LocalPreferencesPatch {
   enabledTriggers?: Partial<Record<TriggerId, boolean>>;
   sensitivityOffsets?: Partial<SensitivityOffsets>;
   baseline?: RoomBaseline;
+  cloudSyncConsent?: boolean;
 }
 
 export interface LocalHootSnapshot {
@@ -76,6 +78,7 @@ interface SerializedPreferences {
   enabledTriggers: Record<TriggerId, boolean>;
   sensitivityOffsets: SensitivityOffsets;
   baseline: SerializedBaseline;
+  cloudSyncConsent: boolean;
   updatedAtMs: number;
 }
 
@@ -115,6 +118,7 @@ export function createDefaultLocalPreferences(): StoredLocalPreferences {
       custom: 0,
     },
     baseline: createDefaultBaseline(-65),
+    cloudSyncConsent: false,
     updatedAtMs: 0,
   };
 }
@@ -179,6 +183,7 @@ function serializePreferences(prefs: StoredLocalPreferences): SerializedPreferen
       custom: clampSensitivity(prefs.sensitivityOffsets.custom),
     },
     baseline: serializeBaseline(prefs.baseline),
+    cloudSyncConsent: Boolean(prefs.cloudSyncConsent),
     updatedAtMs: prefs.updatedAtMs,
   };
 }
@@ -219,6 +224,8 @@ function deserializePreferences(raw: unknown): StoredLocalPreferences {
       custom: clampSensitivity(rawOffsets.custom),
     },
     baseline: deserializeBaseline(obj.baseline),
+    cloudSyncConsent:
+      typeof obj.cloudSyncConsent === 'boolean' ? obj.cloudSyncConsent : defaults.cloudSyncConsent,
     updatedAtMs:
       typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs) ? obj.updatedAtMs : 0,
   };
@@ -234,6 +241,7 @@ function clonePreferences(prefs: StoredLocalPreferences): StoredLocalPreferences
       ...prefs.baseline,
       bandFloorDb: new Float32Array(prefs.baseline.bandFloorDb),
     },
+    cloudSyncConsent: Boolean(prefs.cloudSyncConsent),
     updatedAtMs: prefs.updatedAtMs,
   };
 }
@@ -504,6 +512,10 @@ export class HootDb {
         baseline: partial.baseline
           ? deserializeBaseline(serializeBaseline(partial.baseline))
           : current.baseline,
+        cloudSyncConsent:
+          typeof partial.cloudSyncConsent === 'boolean'
+            ? partial.cloudSyncConsent
+            : current.cloudSyncConsent,
         updatedAtMs: Date.now(),
       };
 

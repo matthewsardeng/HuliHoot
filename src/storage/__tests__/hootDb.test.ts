@@ -427,6 +427,12 @@ describe('HootDb local IndexedDB persistence', () => {
     expect(loaded.enabledTriggers.doorbell).toBe(true);
     expect(loaded.sensitivityOffsets.doorbell).toBe(0.08);
     expect(loaded.sensitivityOffsets.knock).toBe(0);
+    expect(loaded.cloudSyncConsent).toBe(false);
+
+    await db.savePreferences({ cloudSyncConsent: true });
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(true);
+    await db.savePreferences({ cloudSyncConsent: false });
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(false);
     db.close();
   });
 });
