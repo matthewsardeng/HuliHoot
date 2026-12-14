@@ -19,9 +19,11 @@ import { TeachSoundDialog } from './components/TeachSoundDialog';
 import { TopBar } from './components/TopBar';
 import { TuningSheet } from './components/TuningSheet';
 import { applyAccent, applyTheme } from './devPreview';
+import { HootIcon } from './icons/HootIcon';
 import { useHootState } from './useHoot';
 
 const THEME_STORAGE_KEY = 'hoot.theme';
+const FOCUS_MODE_STORAGE_KEY = 'hoot.focusMode';
 
 function readStoredTheme(): ThemeMode | null {
   try {
@@ -29,6 +31,15 @@ function readStoredTheme(): ThemeMode | null {
     return value === 'light' || value === 'dark' ? value : null;
   } catch {
     return null;
+  }
+}
+
+function readStoredFocusMode(): boolean {
+  try {
+    const value = window.localStorage.getItem(FOCUS_MODE_STORAGE_KEY);
+    return value === 'false' ? false : true;
+  } catch {
+    return true;
   }
 }
 
@@ -47,6 +58,7 @@ export function HootShell({ controller }: HootShellProps) {
   const snapshot = useHootState(controller);
   const { actions } = controller;
   const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme() ?? 'light');
+  const [focusMode, setFocusMode] = useState<boolean>(readStoredFocusMode);
   const [initialPairCode] = useState<string>(readInitialPairCode);
   const [panel, setPanel] = useState<HootPanel>(() => (initialPairCode ? 'pair' : null));
   const [legalTab, setLegalTab] = useState<LegalTab>('terms');
@@ -78,6 +90,18 @@ export function HootShell({ controller }: HootShellProps) {
     }
   };
 
+  const toggleFocusMode = () => {
+    setFocusMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(FOCUS_MODE_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage write errors in restricted browsing modes
+      }
+      return next;
+    });
+  };
+
   const topAlert = snapshot.activeAlerts?.[0] ?? snapshot.activeAlert;
   const topDelivery = topAlert
     ? resolveDeliveryForAlert(snapshot.delivery, snapshot.deliveryOverrides, topAlert.triggerId, topAlert.categoryId)
@@ -96,14 +120,36 @@ export function HootShell({ controller }: HootShellProps) {
           onOpenAccount={() => setPanel('account')}
         />
         <main className="flex flex-col gap-4">
-          <ProfileBar snapshot={snapshot} actions={actions} />
           <ListenInstrument snapshot={snapshot} actions={actions} controller={controller} />
-          <CategorySoundList
-            snapshot={snapshot}
-            actions={actions}
-            onTeachSound={() => setPanel('teach')}
-          />
-          <RecentAlerts snapshot={snapshot} actions={actions} />
+          <button
+            type="button"
+            className="hoot-focus-toggle"
+            data-testid="focus-mode-toggle"
+            aria-expanded={!focusMode}
+            onClick={toggleFocusMode}
+          >
+            <HootIcon
+              name="chevronDown"
+              size={18}
+              style={{
+                color: 'var(--hoot-accent)',
+                transform: focusMode ? 'none' : 'rotate(180deg)',
+                transition: 'transform var(--duration-fade) var(--ease-out)',
+              }}
+            />
+            <span>{focusMode ? 'Customize sounds & history' : 'Focus mode — hide controls'}</span>
+          </button>
+          {!focusMode ? (
+            <div className="hoot-fade-in flex flex-col gap-4">
+              <ProfileBar snapshot={snapshot} actions={actions} />
+              <CategorySoundList
+                snapshot={snapshot}
+                actions={actions}
+                onTeachSound={() => setPanel('teach')}
+              />
+              <RecentAlerts snapshot={snapshot} actions={actions} />
+            </div>
+          ) : null}
           <InstallPrompt />
         </main>
         <footer className="hoot-muted hoot-small px-2">

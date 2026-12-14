@@ -79,6 +79,7 @@ function createInitialSnapshot(): HootSnapshot {
       floorRmsDb: -58.4,
       snrDb: 0,
       levelNormalized: 0.08,
+      waveBands: Array.from({ length: 16 }, () => 0),
       isClipping: false,
       latencyMs: 14.2,
       workerActive: true,

@@ -523,6 +523,25 @@ try {
   const desktopOverflow = await getHorizontalOverflow(cdp);
   const initialThemeColor = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
   const initialThemeAttr = await cdp.evalJson(`document.documentElement.getAttribute('data-theme') || 'light'`);
+  const focusInitialAudit = await cdp.evalJson(`(() => {
+    const toggle = document.querySelector('[data-testid="focus-mode-toggle"]');
+    const waveBars = document.querySelectorAll('.hoot-wave-bar').length;
+    const profileHidden = !document.querySelector('[aria-label="Switch listening profile"]');
+    const soundsHidden = !document.querySelector('ul[aria-label="Core sounds"]');
+    return {
+      hasToggle: Boolean(toggle),
+      collapsedInitially: toggle?.getAttribute('aria-expanded') === 'false',
+      waveBars,
+      profileHidden,
+      soundsHidden,
+    };
+  })()`);
+  screenshots.push(await capturePng(cdp, 'desktop-1280-focus.png'));
+
+  // Expand controls so ProfileBar, Core Sounds, and Recent Alerts are visible for full audit
+  await cdp.evalJson(`document.querySelector('[data-testid="focus-mode-toggle"]')?.click()`);
+  await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('[aria-label="Switch listening profile"]'))`), 5_000, 80, 'expanded controls');
+  await sleep(150);
   screenshots.push(await capturePng(cdp, 'desktop-1280-light.png'));
 
   const mainSlop = await runAntiSlopAudit(cdp, 'main');
@@ -969,6 +988,9 @@ try {
       (Math.max(...recentActionBtns) - Math.min(...recentActionBtns) <= 2 &&
         Math.max(...recentActionBtns) <= 56);
 
+    const brandSpan = document.querySelector('.hoot-topbar-brand span');
+    const brandNotTruncated = Boolean(brandSpan && brandSpan.scrollWidth <= brandSpan.clientWidth + 1);
+
     return {
       checked: buttons.length,
       touchFailures,
@@ -976,6 +998,7 @@ try {
       alertUniform,
       recentActionBtns,
       recentUniform,
+      brandNotTruncated,
     };
   })()`);
 
@@ -1080,6 +1103,7 @@ try {
   const check5Ok =
     mobileOverflow <= 0 &&
     mobileProfileOk &&
+    mobileLayoutAudit.brandNotTruncated &&
     mobileLayoutAudit.touchFailures.length === 0 &&
     mobileLayoutAudit.alertUniform &&
     mobileLayoutAudit.recentUniform &&
@@ -1096,7 +1120,7 @@ try {
     5,
     'Mobile 360x800 Layout, 1-line Buttons, Sheets, Standby & Reduced Motion',
     check5Ok,
-    `overflow=${mobileOverflow}px, profileRow=${mobileProfileRail.singleRow}(clipped=${mobileProfileRail.clipped},min=${mobileProfileRail.minW}x${mobileProfileRail.minH}), touchFails=${mobileLayoutAudit.touchFailures.length}/${mobileLayoutAudit.checked}, alert1Line=${mobileLayoutAudit.alertUniform}, recent1Line=${mobileLayoutAudit.recentUniform}, sheetsOk=${mobileTuningSheet.open && mobileTuningSheet.hasBackdrop && mobileAccountSheet.open && mobileAccountSheet.hasBackdrop}, standby=${standbyAttr}, reducedMotion=${reducedMotionOk}`,
+    `overflow=${mobileOverflow}px, brandFull=${mobileLayoutAudit.brandNotTruncated}, profileRow=${mobileProfileRail.singleRow}(clipped=${mobileProfileRail.clipped},min=${mobileProfileRail.minW}x${mobileProfileRail.minH}), touchFails=${mobileLayoutAudit.touchFailures.length}/${mobileLayoutAudit.checked}, alert1Line=${mobileLayoutAudit.alertUniform}, recent1Line=${mobileLayoutAudit.recentUniform}, sheetsOk=${mobileTuningSheet.open && mobileTuningSheet.hasBackdrop && mobileAccountSheet.open && mobileAccountSheet.hasBackdrop}, standby=${standbyAttr}, reducedMotion=${reducedMotionOk}`,
   );
 
   // Finalize Check 1 now that all surfaces (main, tuning, account, pair, legal, standby) were audited
@@ -1105,9 +1129,16 @@ try {
     !desktopProfileRail.clipped &&
     desktopProfileRail.minW >= 44 &&
     desktopProfileRail.minH >= 44;
+  const focusOk =
+    focusInitialAudit.hasToggle &&
+    focusInitialAudit.collapsedInitially &&
+    focusInitialAudit.waveBars === 16 &&
+    focusInitialAudit.profileHidden &&
+    focusInitialAudit.soundsHidden;
   const check1Ok =
     desktopOverflow <= 0 &&
     desktopProfileOk &&
+    focusOk &&
     themeCycleOk &&
     antiSlopViolations.length === 0;
   checks.unshift({
@@ -1189,6 +1220,114 @@ try {
     `worker=${onlineTest.workerActive}, online="${onlineTest.score}" (${onlineTest.avgLatencyMs}ms), swReady=${swReady}, offline="${offlineTest?.score || 'n/a'}", extReqs=${externalRequests.length}, consoleErrs=${consoleErrors.length}, pageErrs=${pageExceptions.length}`,
   );
 
+  // =========================================================================
+  // Check 8: Real Desktop (1280x800) & Mobile (360x800) SW Notifications
+  // =========================================================================
+  await cdp.send('Browser.grantPermissions', {
+    origin: PREVIEW_URL,
+    permissions: ['notifications'],
+  });
+  await cdp.send('Page.navigate', { url: PREVIEW_URL });
+  await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('#hoot-listen-title'))`), 10_000, 100, 'notif page ready');
+  await cdp.evalJson(`(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    return Boolean(reg && reg.active);
+  })()`);
+
+  const runNotificationProbe = async (label, viewport) => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', viewport);
+    await sleep(120);
+    await cdp.evalJson(`(() => {
+      window.__hootNotifCalls = [];
+      if (!window.__hootSwPatched) {
+        const orig = ServiceWorkerRegistration.prototype.showNotification;
+        ServiceWorkerRegistration.prototype.showNotification = function (title, options) {
+          window.__hootNotifCalls.push({ title, options: options || {} });
+          return orig.call(this, title, options);
+        };
+        window.__hootSwPatched = true;
+      }
+    })()`);
+
+    await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', `${label} Options`);
+    await cdp.evalJson(`(() => {
+      const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-button-grid button'));
+      buttons.find((b) => b.textContent?.includes('Doorbell'))?.click();
+    })()`);
+    await waitForSheetClosed(cdp);
+    await sleep(250);
+
+    await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', `${label} Options emergency`);
+    await cdp.evalJson(`(() => {
+      const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] .hoot-button-grid button'));
+      buttons.find((b) => b.textContent?.includes('Emergency'))?.click();
+    })()`);
+    await waitForSheetClosed(cdp);
+    await sleep(250);
+
+    return cdp.evalJson(`(() => {
+      const calls = window.__hootNotifCalls || [];
+      const doorbell = calls.find((c) => c.title === 'Hoot Detected!' && c.options?.body === 'Doorbell & Chime');
+      const emergency = calls.find((c) => c.title === 'Urgent Hoot!' && c.options?.body === 'Emergency & Sirens');
+      return {
+        permission: Notification.permission,
+        count: calls.length,
+        doorbellOk: Boolean(
+          doorbell &&
+            doorbell.options.icon === '/icons/icon-192.png' &&
+            doorbell.options.badge === '/icons/badge-96.png' &&
+            doorbell.options.silent === false &&
+            Array.isArray(doorbell.options.vibrate) &&
+            doorbell.options.vibrate.length > 0 &&
+            doorbell.options.requireInteraction === false,
+        ),
+        emergencyOk: Boolean(
+          emergency &&
+            emergency.options.silent === false &&
+            Array.isArray(emergency.options.vibrate) &&
+            emergency.options.vibrate.length > 0 &&
+            emergency.options.requireInteraction === true,
+        ),
+      };
+    })()`);
+  };
+
+  const desktopNotif = await runNotificationProbe('Desktop', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const mobileNotif = await runNotificationProbe('Mobile', {
+    width: 360,
+    height: 800,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+
+  const swFileText = readFileSync(join(distDir, 'sw.js'), 'utf8');
+  const swNotifHandlerExists = existsSync(join(distDir, 'sw-notifications.js')) && swFileText.includes('sw-notifications.js');
+  const swNotifText = existsSync(join(distDir, 'sw-notifications.js'))
+    ? readFileSync(join(distDir, 'sw-notifications.js'), 'utf8')
+    : '';
+  const swStopListeningWired = swNotifText.includes('HOOT_STOP_LISTENING');
+
+  const check8Ok =
+    desktopNotif.permission === 'granted' &&
+    desktopNotif.doorbellOk &&
+    desktopNotif.emergencyOk &&
+    mobileNotif.permission === 'granted' &&
+    mobileNotif.doorbellOk &&
+    mobileNotif.emergencyOk &&
+    swNotifHandlerExists &&
+    swStopListeningWired;
+  recordCheck(
+    8,
+    'Real Desktop & Mobile SW Notifications (Hoot Detected!, Vibrate, Badge, Stop Action)',
+    check8Ok,
+    `desktop(doorbell=${desktopNotif.doorbellOk},emergency=${desktopNotif.emergencyOk}), mobile(doorbell=${mobileNotif.doorbellOk},emergency=${mobileNotif.emergencyOk}), swNotifImported=${swNotifHandlerExists}, stopAction=${swStopListeningWired}`,
+  );
+
   console.log('\n[verify:prod] Production Verification Summary:');
   for (const c of checks) {
     console.log(`  [${c.passed ? 'PASS' : 'FAIL'}] Check ${c.id}: ${c.name} — ${c.detail}`);
@@ -1205,7 +1344,7 @@ try {
   if (consoleErrors.length > 0) console.error('Console errors:', consoleErrors);
   if (pageExceptions.length > 0) console.error('Page exceptions:', pageExceptions);
 
-  const allPassed = checks.length === 7 && checks.every((c) => c.passed);
+  const allPassed = checks.length === 8 && checks.every((c) => c.passed);
   if (!allPassed) {
     console.error('\n[verify:prod] VERDICT: NOT VERIFIED');
     process.exitCode = 1;

@@ -150,7 +150,7 @@ export class AudioEngineCore {
   private readonly dspWindow = new DspWindowTracker(975);
   private baseline: RoomBaseline;
   private customFingerprints: CustomFingerprint[] = [];
-  private dspDoublePulsePending = false;
+  private lastDoublePulseAtMs: number | null = null;
   private lastYamnet: YamnetFrame | null = null;
   private lastDecision: FusionDecision | null = null;
   private lastTelemetryEmitMs = -Infinity;
@@ -304,12 +304,16 @@ export class AudioEngineCore {
     }
     this.dspWindow.push(dsp, bestCustomSim, customSims);
     if (this.fusion.recordDspImpulse(dsp)) {
-      this.dspDoublePulsePending = true;
+      this.lastDoublePulseAtMs = timestampMs;
     }
 
     const yamnetFrame = this.yamnet.pushAndMaybeClassify(samples, sampleRate, timestampMs, 300);
     if (yamnetFrame) {
       const windowSummary = this.dspWindow.summarize(timestampMs, dsp);
+      const dspDoublePulseDetected =
+        this.lastDoublePulseAtMs !== null &&
+        timestampMs >= this.lastDoublePulseAtMs &&
+        timestampMs - this.lastDoublePulseAtMs <= 975;
       const decision = this.fusion.evaluate({
         nowMs: timestampMs,
         dsp: windowSummary.dsp,
@@ -317,12 +321,14 @@ export class AudioEngineCore {
         yamnet: yamnetFrame,
         customFingerprint: this.customFingerprints[0] ?? null,
         customFingerprints: this.customFingerprints,
-        dspDoublePulseDetected: this.dspDoublePulsePending,
+        dspDoublePulseDetected,
         customSimilarityOverride: windowSummary.bestCustomSimilarity,
         customSimilaritiesOverride: windowSummary.bestCustomSimilarities,
         emergencyOnly: warmingUp,
       });
-      this.dspDoublePulsePending = false;
+      if (decision.alert?.triggerId === 'knock') {
+        this.lastDoublePulseAtMs = null;
+      }
       this.lastYamnet = yamnetFrame;
       this.lastDecision = decision;
       this.lastTelemetryEmitMs = timestampMs;
@@ -375,7 +381,7 @@ export class AudioEngineCore {
   private resetProcessingBuffers(): void {
     this.dspWindow.reset();
     this.yamnet.resetRingBuffer();
-    this.dspDoublePulsePending = false;
+    this.lastDoublePulseAtMs = null;
   }
 
   resetSession(): void {

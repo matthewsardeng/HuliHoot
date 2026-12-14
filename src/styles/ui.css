@@ -33,19 +33,24 @@
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-lg);
+  gap: 6px;
+  font-size: 1rem;
   font-weight: 600;
 }
 
 .hoot-topbar-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   flex: none;
 }
 
 @media (min-width: 400px) {
+  .hoot-topbar-brand {
+    gap: var(--space-2);
+    font-size: var(--text-lg);
+  }
+
   .hoot-topbar-actions {
     gap: var(--space-1);
   }
@@ -309,6 +314,71 @@
   justify-content: flex-end;
   cursor: pointer;
   flex: none;
+}
+
+.hoot-listen-hero {
+  padding: var(--space-4);
+}
+
+.hoot-wave {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 44px;
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--panel-sunken);
+  border: 1px solid var(--hairline);
+}
+
+.hoot-wave-bar {
+  flex: 1;
+  height: 28px;
+  max-width: 8px;
+  border-radius: 999px;
+  background: var(--hairline-strong);
+  transform-origin: center center;
+  transition:
+    transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--duration-fade) var(--ease-out);
+}
+
+.hoot-wave[data-active='true'] .hoot-wave-bar {
+  background: var(--hoot-accent);
+}
+
+.hoot-focus-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--touch-target);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fade) var(--ease-out),
+    background-color var(--duration-fade) var(--ease-out),
+    transform var(--duration-press) var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hoot-focus-toggle:active {
+  transform: scale(0.985);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hoot-focus-toggle:hover {
+    border-color: var(--hoot-accent);
+  }
 }
 
 .hoot-meter {
@@ -779,6 +849,7 @@
   }
 
   .hoot-meter-fill,
+  .hoot-wave-bar,
   .hoot-switch,
   .hoot-switch::after {
     transition: none;

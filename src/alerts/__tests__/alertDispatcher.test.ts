@@ -414,8 +414,39 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     });
     expect(result1.notificationSent).toBe(true);
     expect(createdNotifications).toHaveLength(1);
-    expect(createdNotifications[0].title).toContain('Alarm & Beep');
+    expect(createdNotifications[0].title).toBe('Hoot Detected!');
+    expect(createdNotifications[0].options?.body).toBe('Alarm & Beep');
     grantedDispatcher.dispose();
+
+    const listeningCalls: Array<{ title: string; options: Record<string, unknown> }> = [];
+    const closedTags: string[] = [];
+    const listeningDispatcher = new AlertDispatcher({
+      env: {
+        document: new FakeDocument() as unknown as Document,
+        NotificationCtor: GrantedNotification as unknown as typeof Notification,
+        showServiceWorkerNotification: async (title, options) => {
+          listeningCalls.push({ title, options: options as Record<string, unknown> });
+        },
+        closeServiceWorkerNotifications: async (tag) => {
+          closedTags.push(tag);
+        },
+        vibrate: null,
+        createAudioContext: null,
+      },
+    });
+    const shown = await listeningDispatcher.showListeningNotification();
+    expect(shown).toBe(true);
+    expect(listeningCalls).toHaveLength(1);
+    expect(listeningCalls[0].title).toBe('HuliHoot is listening');
+    expect(listeningCalls[0].options.tag).toBe('hoot-listening');
+    expect(listeningCalls[0].options.silent).toBe(true);
+    expect(listeningCalls[0].options.requireInteraction).toBe(true);
+    expect(listeningCalls[0].options.actions).toEqual([
+      { action: 'stop-listening', title: 'Stop listening' },
+    ]);
+    await listeningDispatcher.clearListeningNotification();
+    expect(closedTags).toContain('hoot-listening');
+    listeningDispatcher.dispose();
 
     class DeniedNotification {
       static permission: NotificationPermission = 'denied';

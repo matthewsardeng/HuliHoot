@@ -235,7 +235,7 @@ describe('HybridFusionEngine (v2)', () => {
     const engine3 = new HybridFusionEngine({ enabledTriggers: { knock: true } });
     const weakTransient = engine3.evaluate({
       nowMs: 30_000,
-      dsp: { ...knockDsp, crestFactorDb: 8 },
+      dsp: { ...knockDsp, crestFactorDb: 7 },
       baseline: quietBase,
       yamnet: makeYamnet({ Knock: 0.9 }, 30_000),
       dspDoublePulseDetected: true,

@@ -18,33 +18,84 @@ interface ListenInstrumentProps {
   controller?: HootController;
 }
 
+const WAVE_BAR_COUNT = 16;
+const WAVE_IDLE_WEIGHTS: readonly number[] = [
+  0.18, 0.24, 0.34, 0.44, 0.56, 0.68, 0.78, 0.84,
+  0.84, 0.78, 0.68, 0.56, 0.44, 0.34, 0.24, 0.18,
+];
+
+function resolveWaveHeights(
+  waveBands: readonly number[] | undefined,
+  levelNormalized: number,
+  isOn: boolean,
+): number[] {
+  if (!isOn) {
+    return WAVE_IDLE_WEIGHTS.map((w) => Number((0.14 + w * 0.12).toFixed(3)));
+  }
+  const baseLevel = Math.min(1, Math.max(0, levelNormalized));
+  if (waveBands && waveBands.length >= WAVE_BAR_COUNT) {
+    return Array.from({ length: WAVE_BAR_COUNT }, (_, i) => {
+      const val = Math.min(1, Math.max(0, waveBands[i] ?? baseLevel));
+      return Number(Math.max(0.16, val).toFixed(3));
+    });
+  }
+  return WAVE_IDLE_WEIGHTS.map((w) =>
+    Number(Math.max(0.16, Math.min(1, 0.16 + baseLevel * w * 0.92)).toFixed(3)),
+  );
+}
+
+function SoundWaveBars({
+  waveBands,
+  levelNormalized,
+  isOn,
+}: {
+  waveBands?: readonly number[];
+  levelNormalized: number;
+  isOn: boolean;
+}) {
+  const heights = resolveWaveHeights(waveBands, levelNormalized, isOn);
+  return (
+    <div
+      aria-hidden="true"
+      className="hoot-wave"
+      data-active={isOn ? 'true' : 'false'}
+    >
+      {heights.map((scale, index) => (
+        <span
+          key={index}
+          className="hoot-wave-bar"
+          style={{ transform: `scaleY(${scale})` }}
+        />
+      ))}
+    </div>
+  );
+}
+
 function LiveMeter({
   controller,
   fallbackLevel,
+  fallbackWaveBands,
   isOn,
 }: {
   controller?: HootController;
   fallbackLevel: number;
+  fallbackWaveBands?: readonly number[];
   isOn: boolean;
 }) {
   if (controller) {
     return <LiveMeterConnected controller={controller} isOn={isOn} />;
   }
-  const level = isOn ? Math.min(1, Math.max(0, fallbackLevel)) : 0;
-  return (
-    <div aria-hidden="true" className="hoot-meter">
-      <div className="hoot-meter-fill" style={{ transform: `scaleX(${level})` }} />
-    </div>
-  );
+  return <SoundWaveBars waveBands={fallbackWaveBands} levelNormalized={fallbackLevel} isOn={isOn} />;
 }
 
 function LiveMeterConnected({ controller, isOn }: { controller: HootController; isOn: boolean }) {
   const telemetry = useHootTelemetry(controller);
-  const level = isOn ? Math.min(1, Math.max(0, telemetry.levelNormalized)) : 0;
   return (
-    <div aria-hidden="true" className="hoot-meter">
-      <div className="hoot-meter-fill" style={{ transform: `scaleX(${level})` }} />
-    </div>
+    <SoundWaveBars
+      waveBands={telemetry.waveBands}
+      levelNormalized={telemetry.levelNormalized}
+      isOn={isOn}
+    />
   );
 }
 
@@ -76,18 +127,23 @@ export function ListenInstrument({ snapshot, actions, controller }: ListenInstru
   };
 
   return (
-    <section className="hoot-panel" aria-labelledby="hoot-listen-title">
-      <div className="hoot-panel-body flex flex-col gap-3">
+    <section className="hoot-panel hoot-listen-hero" aria-labelledby="hoot-listen-title">
+      <div className="hoot-panel-body flex flex-col gap-4">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <h2 id="hoot-listen-title" className="m-0 text-[length:var(--text-2xl)] font-semibold leading-tight">
               <span aria-live="polite">{copy.title}</span>
             </h2>
-            <p className="hoot-muted m-0 mt-1">{copy.detail}</p>
+            <p className="hoot-muted m-0 mt-1.5">{copy.detail}</p>
           </div>
         </div>
 
-        <LiveMeter controller={controller} fallbackLevel={telemetry.levelNormalized} isOn={isOn} />
+        <LiveMeter
+          controller={controller}
+          fallbackLevel={telemetry.levelNormalized}
+          fallbackWaveBands={telemetry.waveBands}
+          isOn={isOn}
+        />
 
         {showLiveHearingPill && isOn ? (
           <LiveHearingPill

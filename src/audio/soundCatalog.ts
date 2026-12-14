@@ -215,7 +215,7 @@ export const SOUND_DEFINITIONS: Record<BuiltInTriggerId, SoundDefinition> = {
     description: 'Hand claps and finger snaps to get your attention.',
     yamnetLabels: ['Clapping', 'Finger snapping'],
     defaultEnabled: true,
-    baseThreshold: 0.40,
+    baseThreshold: 0.48,
     cooldownMs: DEFAULT_TRIGGER_COOLDOWN_MS,
     priority: 72,
     accentHex: '#0F766E',

@@ -84,7 +84,7 @@ function make48kKnockWav(filePath) {
   const a1 = 1 - Math.exp(-4600 / sr);
   const a2 = 1 - Math.exp(-2045 / sr);
   const hpAlpha = Math.exp(-653 / sr);
-  const hitTimesSec = [0.36, 0.54, 0.72];
+  const hitTimesSec = [0.36, 0.54, 0.72, 0.90];
   const knockSamples = Math.floor(0.08 * sr);
 
   for (let h = 0; h < hitTimesSec.length; h++) {
