@@ -1,11 +1,26 @@
 import { SELF_MUTE_DURATION_MS } from '../audio/fusionEngine';
-import { TRIGGER_META, type AlertEvent, type TriggerId } from '../audio/types';
-import type { OutputMode } from '../contracts/hootContract';
+import { getTriggerMeta, type AlertEvent, type TriggerId } from '../audio/types';
+import {
+  DEFAULT_ALERT_DELIVERY,
+  type AlertDeliveryConfig,
+  type ChimeStyle,
+  type OutputMode,
+  type VibratePattern,
+} from '../contracts/hootContract';
 
+export const VIBRATE_PATTERNS: Record<VibratePattern, readonly number[]> = {
+  short: [100],
+  double: [120, 80, 140],
+  urgent: [220, 80, 220, 80, 260],
+  long: [450],
+};
+
+/** Backward-compatible per-trigger fallback vibration patterns. */
 export const ALERT_VIBRATION_PATTERNS: Record<TriggerId, readonly number[]> = {
-  knock: [120, 80, 120],
+  knock: VIBRATE_PATTERNS.double,
   doorbell: [180, 90, 260],
-  alarm: [220, 80, 220, 80, 220],
+  alarm: VIBRATE_PATTERNS.urgent,
+  smoke_fire: VIBRATE_PATTERNS.urgent,
   attention: [90, 60, 90, 60, 140],
   custom: [140, 70, 200],
 };
@@ -14,29 +29,34 @@ interface ChimeNote {
   freqHz: number;
   offsetSec: number;
   durationSec: number;
+  wave?: OscillatorType;
+  gainScale?: number;
 }
 
-const CHIME_SEQUENCES: Record<TriggerId, readonly ChimeNote[]> = {
-  knock: [
-    { freqHz: 440, offsetSec: 0, durationSec: 0.14 },
-    { freqHz: 554.37, offsetSec: 0.15, durationSec: 0.18 },
+export const CHIME_STYLE_SEQUENCES: Record<ChimeStyle, readonly ChimeNote[]> = {
+  gentle: [
+    { freqHz: 440, offsetSec: 0, durationSec: 0.16, wave: 'sine', gainScale: 0.9 },
+    { freqHz: 554.37, offsetSec: 0.17, durationSec: 0.22, wave: 'sine', gainScale: 1.0 },
   ],
-  doorbell: [
-    { freqHz: 659.25, offsetSec: 0, durationSec: 0.18 },
-    { freqHz: 523.25, offsetSec: 0.19, durationSec: 0.24 },
+  crisp: [
+    { freqHz: 880, offsetSec: 0, durationSec: 0.08, wave: 'triangle', gainScale: 0.95 },
+    { freqHz: 1174.66, offsetSec: 0.095, durationSec: 0.11, wave: 'triangle', gainScale: 1.0 },
   ],
-  alarm: [
-    { freqHz: 783.99, offsetSec: 0, durationSec: 0.12 },
-    { freqHz: 987.77, offsetSec: 0.13, durationSec: 0.12 },
-    { freqHz: 783.99, offsetSec: 0.26, durationSec: 0.16 },
+  bell: [
+    { freqHz: 659.25, offsetSec: 0, durationSec: 0.34, wave: 'sine', gainScale: 1.0 },
+    { freqHz: 1318.51, offsetSec: 0, durationSec: 0.2, wave: 'sine', gainScale: 0.45 },
+    { freqHz: 523.25, offsetSec: 0.22, durationSec: 0.38, wave: 'sine', gainScale: 0.95 },
   ],
-  attention: [
-    { freqHz: 587.33, offsetSec: 0, durationSec: 0.13 },
-    { freqHz: 880, offsetSec: 0.14, durationSec: 0.2 },
+  urgent: [
+    { freqHz: 880, offsetSec: 0, durationSec: 0.09, wave: 'triangle', gainScale: 1.0 },
+    { freqHz: 1108.73, offsetSec: 0.11, durationSec: 0.09, wave: 'triangle', gainScale: 1.0 },
+    { freqHz: 880, offsetSec: 0.22, durationSec: 0.09, wave: 'triangle', gainScale: 1.0 },
+    { freqHz: 1108.73, offsetSec: 0.33, durationSec: 0.14, wave: 'triangle', gainScale: 1.0 },
   ],
-  custom: [
-    { freqHz: 493.88, offsetSec: 0, durationSec: 0.15 },
-    { freqHz: 739.99, offsetSec: 0.16, durationSec: 0.22 },
+  pulse: [
+    { freqHz: 523.25, offsetSec: 0, durationSec: 0.11, wave: 'sine', gainScale: 0.85 },
+    { freqHz: 523.25, offsetSec: 0.14, durationSec: 0.11, wave: 'sine', gainScale: 0.95 },
+    { freqHz: 659.25, offsetSec: 0.28, durationSec: 0.18, wave: 'sine', gainScale: 1.0 },
   ],
 };
 
@@ -226,11 +246,18 @@ export class WakeLockManager {
   }
 }
 
+export type ExtendedNotificationOptions = NotificationOptions & {
+  renotify?: boolean;
+};
+
 export interface AlertEnvironment {
   document?: Document | null;
   vibrate?: ((pattern: number | number[]) => boolean) | null;
   NotificationCtor?: typeof Notification | null;
-  showServiceWorkerNotification?: ((title: string, options: NotificationOptions) => Promise<void>) | null;
+  showServiceWorkerNotification?: ((
+    title: string,
+    options: ExtendedNotificationOptions,
+  ) => Promise<void>) | null;
   focusWindow?: (() => void) | null;
   createAudioContext?: (() => AudioContext) | null;
   prefersReducedMotion?: (() => boolean) | null;
@@ -245,9 +272,12 @@ export interface AlertDispatcherOptions {
   env?: AlertEnvironment;
 }
 
-export interface DispatchOptions {
-  outputMode: OutputMode;
-}
+export type DispatchOptions = Partial<AlertDeliveryConfig> & {
+  /** Legacy compatibility option mapped to chimeEnabled when chimeEnabled is omitted */
+  outputMode?: OutputMode;
+  /** Optional explicit accent color hex for tab favicon flash */
+  accentHex?: string;
+};
 
 export interface DispatchResult {
   notificationSent: boolean;
@@ -256,7 +286,42 @@ export interface DispatchResult {
   titleFlashed: boolean;
 }
 
-function buildAlertFaviconDataUrl(accentHex: string): string {
+function clampChimeVolume(volume: number | undefined): number {
+  if (typeof volume !== 'number' || !Number.isFinite(volume)) {
+    return DEFAULT_ALERT_DELIVERY.chimeVolume;
+  }
+  return Math.max(0.1, Math.min(1.0, volume));
+}
+
+function normalizeDispatchConfig(options?: DispatchOptions): AlertDeliveryConfig {
+  const base: AlertDeliveryConfig = { ...DEFAULT_ALERT_DELIVERY };
+  if (!options) return base;
+
+  const chimeEnabled =
+    typeof options.chimeEnabled === 'boolean'
+      ? options.chimeEnabled
+      : options.outputMode !== undefined
+        ? options.outputMode === 'chime'
+        : base.chimeEnabled;
+
+  return {
+    screenCard: options.screenCard ?? base.screenCard,
+    visualFlash: options.visualFlash ?? base.visualFlash,
+    chimeEnabled,
+    chimeStyle: options.chimeStyle ?? base.chimeStyle,
+    chimeVolume: clampChimeVolume(options.chimeVolume),
+    vibrateEnabled: options.vibrateEnabled ?? base.vibrateEnabled,
+    vibratePattern: options.vibratePattern ?? base.vibratePattern,
+    osNotification: options.osNotification ?? base.osNotification,
+    osNotificationSound: options.osNotificationSound ?? base.osNotificationSound,
+    osNotificationStack: options.osNotificationStack ?? base.osNotificationStack,
+    tabFlash: options.tabFlash ?? base.tabFlash,
+    autoDismissSec: options.autoDismissSec ?? base.autoDismissSec,
+    cooldownSec: options.cooldownSec ?? base.cooldownSec,
+  };
+}
+
+export function buildAlertFaviconDataUrl(accentHex: string): string {
   const safeHex = /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#B45309';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="${safeHex}"/><circle cx="32" cy="32" r="14" fill="#F7F6F2"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -270,11 +335,14 @@ function resolveDefaultAudioContextFactory(): (() => AudioContext) | null {
   return () => new Ctor();
 }
 
-function resolveDefaultSwNotifier(): ((title: string, options: NotificationOptions) => Promise<void>) | null {
+function resolveDefaultSwNotifier(): ((
+  title: string,
+  options: ExtendedNotificationOptions,
+) => Promise<void>) | null {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
-  return async (title: string, options: NotificationOptions) => {
+  return async (title: string, options: ExtendedNotificationOptions) => {
     const registration = await navigator.serviceWorker.getRegistration();
-    if (!registration || typeof registration.showNotification !== 'function') {
+    if (!registration?.active || typeof registration.showNotification !== 'function') {
       throw new Error('No active service worker registration.');
     }
     await registration.showNotification(title, options);
@@ -285,7 +353,10 @@ export class AlertDispatcher {
   private readonly doc: Document | null;
   private readonly vibrateFn: ((pattern: number | number[]) => boolean) | null;
   private readonly notificationCtor: typeof Notification | null;
-  private readonly swNotifier: ((title: string, options: NotificationOptions) => Promise<void>) | null;
+  private readonly swNotifier: ((
+    title: string,
+    options: ExtendedNotificationOptions,
+  ) => Promise<void>) | null;
   private readonly focusWindow: (() => void) | null;
   private readonly createAudioContext: (() => AudioContext) | null;
   private readonly prefersReducedMotion: () => boolean;
@@ -397,7 +468,13 @@ export class AlertDispatcher {
     return this.wakeLockManager.setDesired(active);
   }
 
-  async dispatch(event: AlertEvent, options: DispatchOptions): Promise<DispatchResult> {
+  /** Plays a synthesized chime preview and engages self-mute so HuliHoot ignores its own audio. */
+  async previewChime(style: ChimeStyle = 'gentle', volume = 0.7): Promise<boolean> {
+    if (this.disposed) return false;
+    return this.playChime(style, clampChimeVolume(volume));
+  }
+
+  async dispatch(event: AlertEvent, options?: DispatchOptions): Promise<DispatchResult> {
     if (this.disposed) {
       return {
         notificationSent: false,
@@ -407,12 +484,19 @@ export class AlertDispatcher {
       };
     }
 
-    const vibrated = this.triggerVibration(event.triggerId);
-    const titleFlashed = this.startTitleAndFaviconFlash(event);
+    const delivery = normalizeDispatchConfig(options);
+    const vibrated = delivery.vibrateEnabled
+      ? this.triggerVibration(delivery.vibratePattern)
+      : false;
+    const titleFlashed = delivery.tabFlash
+      ? this.startTitleAndFaviconFlash(event, options?.accentHex)
+      : false;
 
     const [notificationSent, chimePlayed] = await Promise.all([
-      this.sendDesktopNotification(event),
-      options.outputMode === 'chime' ? this.playGentleChime(event.triggerId) : Promise.resolve(false),
+      delivery.osNotification ? this.sendDesktopNotification(event, delivery) : Promise.resolve(false),
+      delivery.chimeEnabled
+        ? this.playChime(delivery.chimeStyle, delivery.chimeVolume)
+        : Promise.resolve(false),
     ]);
 
     return {
@@ -460,9 +544,9 @@ export class AlertDispatcher {
     }
   }
 
-  private triggerVibration(triggerId: TriggerId): boolean {
+  private triggerVibration(patternName: VibratePattern): boolean {
     if (!this.vibrateFn) return false;
-    const pattern = ALERT_VIBRATION_PATTERNS[triggerId] ?? ALERT_VIBRATION_PATTERNS.knock;
+    const pattern = VIBRATE_PATTERNS[patternName] ?? VIBRATE_PATTERNS.double;
     try {
       const ok = Boolean(this.vibrateFn([...pattern]));
       if (ok) {
@@ -474,23 +558,44 @@ export class AlertDispatcher {
     }
   }
 
-  private async sendDesktopNotification(event: AlertEvent): Promise<boolean> {
-    if (!this.notificationCtor || this.getNotificationPermission() !== 'granted') {
+  private async sendDesktopNotification(
+    event: AlertEvent,
+    delivery: AlertDeliveryConfig,
+  ): Promise<boolean> {
+    if (this.getNotificationPermission() !== 'granted') {
       return false;
     }
 
-    const title = `Hoot — ${event.label}`;
+    const title = event.remote && event.sourceDeviceName
+      ? `HuliHoot (${event.sourceDeviceName}) — ${event.label}`
+      : `HuliHoot — ${event.label}`;
     const body = event.explanation || event.matchedLabel || 'Sound detected nearby.';
-    const notifOptions: NotificationOptions = {
+    const notifOptions: ExtendedNotificationOptions = {
       body,
       icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
-      tag: 'hoot-alert',
-      silent: true,
+      badge: '/icons/badge-96.png',
+      tag: delivery.osNotificationStack ? `hoot-${event.id}` : 'hoot-latest',
+      silent: !delivery.osNotificationSound,
+      ...(delivery.osNotificationStack ? {} : { renotify: true }),
     };
 
+    // Prefer Service Worker registration.showNotification FIRST when active
+    // (required for Android WebAPK HuliHoot owl badge & icon branding).
+    if (this.swNotifier) {
+      try {
+        await this.swNotifier(title, notifOptions);
+        return true;
+      } catch {
+        // Fall back to window Notification constructor below
+      }
+    }
+
+    if (!this.notificationCtor) {
+      return false;
+    }
+
     try {
-      if (this.activeNotification) {
+      if (!delivery.osNotificationStack && this.activeNotification) {
         try {
           this.activeNotification.close();
         } catch {
@@ -513,17 +618,11 @@ export class AlertDispatcher {
       this.activeNotification = notification;
       return true;
     } catch {
-      if (!this.swNotifier) return false;
-      try {
-        await this.swNotifier(title, notifOptions);
-        return true;
-      } catch {
-        return false;
-      }
+      return false;
     }
   }
 
-  private startTitleAndFaviconFlash(event: AlertEvent): boolean {
+  private startTitleAndFaviconFlash(event: AlertEvent, explicitAccentHex?: string): boolean {
     if (!this.doc) return false;
 
     this.clearFlashTimers();
@@ -539,8 +638,8 @@ export class AlertDispatcher {
       }
     }
 
-    const alertTitle = `[HOOT] ${event.label}`;
-    const accentHex = TRIGGER_META[event.triggerId]?.accentHex ?? '#B45309';
+    const alertTitle = `[HULIHOOT] ${event.label}`;
+    const accentHex = explicitAccentHex ?? getTriggerMeta(event.triggerId).accentHex ?? '#B45309';
     const alertFavicon = buildAlertFaviconDataUrl(accentHex);
 
     const applyAlertState = () => {
@@ -610,7 +709,7 @@ export class AlertDispatcher {
     this.savedIconElement = null;
   }
 
-  private async playGentleChime(triggerId: TriggerId): Promise<boolean> {
+  private async playChime(style: ChimeStyle, volume: number): Promise<boolean> {
     if (!this.createAudioContext || this.disposed) return false;
 
     try {
@@ -630,21 +729,23 @@ export class AlertDispatcher {
         this.onSelfMute?.(SELF_MUTE_DURATION_MS);
       }
 
-      const notes = CHIME_SEQUENCES[triggerId] ?? CHIME_SEQUENCES.knock;
+      const notes = CHIME_STYLE_SEQUENCES[style] ?? CHIME_STYLE_SEQUENCES.gentle;
       const baseTime = ctx.currentTime + 0.01;
+      const basePeakGain = 0.16 * clampChimeVolume(volume);
 
       for (const note of notes) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
+        osc.type = note.wave ?? 'sine';
         osc.frequency.setValueAtTime(note.freqHz, baseTime + note.offsetSec);
 
         const startAt = baseTime + note.offsetSec;
-        const peakAt = startAt + 0.018;
+        const peakAt = startAt + Math.min(0.018, note.durationSec * 0.25);
         const endAt = startAt + note.durationSec;
+        const peakGain = Math.max(0.002, basePeakGain * (note.gainScale ?? 1));
 
         gain.gain.setValueAtTime(0.0008, startAt);
-        gain.gain.linearRampToValueAtTime(0.11, peakAt);
+        gain.gain.linearRampToValueAtTime(peakGain, peakAt);
         gain.gain.exponentialRampToValueAtTime(0.0008, endAt);
 
         osc.connect(gain);

@@ -28,33 +28,23 @@ if (!browserBin) {
 
 const PREVIEW_PORT = 4179;
 const PREVIEW_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
+const BENCH_URL = `${PREVIEW_URL}/?bench=1`;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function openDiagnosticsBench(client, timeoutMs = 10_000) {
+async function waitForModelReady(client, timeoutMs = 25_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const opened = await client.evalJson(`(() => {
-      const details = document.querySelector('details.hoot-disclosure');
-      if (details) {
-        if (!details.open) {
-          const summary = details.querySelector('summary');
-          if (summary) summary.click();
-        }
-        return Boolean(details.open);
-      }
-      const tuningBtn = document.querySelector('button[aria-label="Room tuning"]');
-      if (tuningBtn) {
-        tuningBtn.click();
-      }
-      return false;
-    })()`);
-    if (opened) return;
-    await sleep(150);
+    const text = await client.evalJson(`document.body?.innerText || ''`);
+    if (text.includes('YAMNet WASM Ready')) return;
+    if (text.includes('Model Load Failed')) {
+      throw new Error(`YAMNet model failed to load in browser:\n${text.slice(0, 600)}`);
+    }
+    await sleep(200);
   }
-  throw new Error('Timed out opening Diagnostics inside Room tuning');
+  throw new Error('Timed out waiting for YAMNet WASM Ready state on ?bench=1');
 }
 
 function writeMonoWav16(filePath, samples, sampleRate) {
@@ -82,38 +72,65 @@ function writeMonoWav16(filePath, samples, sampleRate) {
 
 function make48kKnockWav(filePath) {
   const sr = 48000;
-  const pcm = new Float32Array(sr * 3.0);
-  let state = 303 >>> 0;
+  const len = Math.floor(3.0 * sr);
+  const dry = new Float32Array(len);
+  let state = 777 >>> 0;
   const rng = () => {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  for (let i = 0; i < pcm.length; i++) pcm[i] = (rng() * 2 - 1) * 0.0004;
-  // Two crisp 42ms knocks spaced 280ms apart followed by >2s of silence
-  for (const hitSec of [0.4, 0.68]) {
-    const start = Math.floor(hitSec * sr);
-    const len = Math.floor(0.042 * sr);
-    let lp = 0;
-    for (let k = 0; k < len && start + k < pcm.length; k++) {
+  const a1 = 1 - Math.exp(-4600 / sr);
+  const a2 = 1 - Math.exp(-2045 / sr);
+  const hpAlpha = Math.exp(-653 / sr);
+  const hitTimesSec = [0.36, 0.54, 0.72];
+  const knockSamples = Math.floor(0.08 * sr);
+
+  for (let h = 0; h < hitTimesSec.length; h++) {
+    const start = Math.floor(hitTimesSec[h] * sr);
+    let lp1 = 0;
+    let lp2 = 0;
+    let hp = 0;
+    let prev = 0;
+    const hitGain = 0.85 + 0.15 * (h % 2);
+    for (let k = 0; k < knockSamples && start + k < len; k++) {
       const dt = k / sr;
-      const attack = Math.min(1, dt / 0.0012);
-      const thud = Math.exp(-dt * 115);
-      const click = Math.exp(-dt * 420);
-      const n = rng() * 2 - 1;
-      lp += 0.25 * (n - lp);
-      pcm[start + k] +=
-        ((0.6 * Math.sin(2 * Math.PI * 165 * dt) +
-          0.3 * Math.sin(2 * Math.PI * 310 * dt) +
-          0.55 * lp) *
-          thud +
-          n * 0.45 * click) *
-        attack *
-        0.85;
+      const noise = rng() * 2 - 1;
+      lp1 += a1 * (noise - lp1);
+      lp2 += a2 * (lp1 - lp2);
+      hp = hpAlpha * (hp + lp2 - prev);
+      prev = lp2;
+
+      const thump =
+        Math.sin(2 * Math.PI * (160 + 50 * Math.exp(-dt * 180)) * dt) * Math.exp(-dt * 95);
+      const body = Math.sin(2 * Math.PI * 350 * dt) * Math.exp(-dt * 125);
+      const crack = hp * Math.exp(-dt * 100);
+      const attack = Math.min(1, dt / 0.0005);
+      dry[start + k] += (thump * 0.4 + body * 0.25 + crack * 4.0) * attack * hitGain;
     }
   }
-  writeMonoWav16(filePath, pcm, sr);
+
+  const out = new Float32Array(dry);
+  const reverbTapsMs = [7, 13, 21, 31, 43, 59, 77, 99, 125];
+  for (const ms of reverbTapsMs) {
+    const delay = Math.floor((ms / 1000) * sr);
+    const gain = 0.4 * Math.exp(-ms / 50);
+    for (let i = delay; i < len; i++) {
+      out[i] += dry[i - delay] * gain;
+    }
+  }
+
+  let maxAbs = 0;
+  for (let i = 0; i < len; i++) {
+    const abs = Math.abs(out[i]);
+    if (abs > maxAbs) maxAbs = abs;
+  }
+  const scale = maxAbs > 0 ? 0.85 / maxAbs : 1;
+  for (let i = 0; i < len; i++) {
+    out[i] = Math.max(-0.97, Math.min(0.97, out[i] * scale + (rng() * 2 - 1) * 0.00025));
+  }
+  writeMonoWav16(filePath, out, sr);
 }
 
 function make48kTypingWav(filePath) {
@@ -145,6 +162,55 @@ function make48kTypingWav(filePath) {
   writeMonoWav16(filePath, pcm, sr);
 }
 
+function make48kDeskBumpWav(filePath) {
+  const sr = 48000;
+  const pcm = new Float32Array(sr * 2.4);
+  for (const hitSec of [0.35, 0.85, 1.35]) {
+    const start = Math.floor(hitSec * sr);
+    const len = Math.floor(0.11 * sr);
+    for (let k = 0; k < len && start + k < pcm.length; k++) {
+      const dt = k / sr;
+      const env = Math.min(1, dt / 0.008) * Math.exp(-dt * 28);
+      const rumble =
+        0.72 * Math.sin(2 * Math.PI * 42 * dt) +
+        0.38 * Math.sin(2 * Math.PI * 68 * dt) +
+        0.16 * Math.sin(2 * Math.PI * 86 * dt);
+      pcm[start + k] += rumble * env * 0.78;
+    }
+  }
+  writeMonoWav16(filePath, pcm, sr);
+}
+
+function make48kChairThumpWav(filePath) {
+  const sr = 48000;
+  const pcm = new Float32Array(sr * 2.4);
+  let state = 909 >>> 0;
+  const rng = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (const hitSec of [0.38, 1.02]) {
+    const start = Math.floor(hitSec * sr);
+    const len = Math.floor(0.16 * sr);
+    let lp1 = 0;
+    let lp2 = 0;
+    for (let k = 0; k < len && start + k < pcm.length; k++) {
+      const dt = k / sr;
+      const env = Math.min(1, dt / 0.015) * Math.exp(-dt * 18);
+      const n = rng() * 2 - 1;
+      lp1 += 0.01 * (n - lp1);
+      lp2 += 0.01 * (lp1 - lp2);
+      const sub =
+        0.65 * Math.sin(2 * Math.PI * 52 * dt) +
+        0.3 * Math.sin(2 * Math.PI * 78 * dt);
+      pcm[start + k] += (sub + lp2 * 3.2) * env * 0.72;
+    }
+  }
+  writeMonoWav16(filePath, pcm, sr);
+}
+
 function make48kDoorbellWav(filePath) {
   const sr = 48000;
   const pcm = new Float32Array(sr * 2.4);
@@ -170,7 +236,7 @@ function make48kDoorbellWav(filePath) {
   writeMonoWav16(filePath, pcm, sr);
 }
 
-async function runLiveMicProbe({ browserBin, previewUrl, wavPath, profileDir, waitMs = 3600 }) {
+async function runLiveMicProbe({ browserBin, benchUrl, wavPath, profileDir, waitMs = 3600 }) {
   const proc = spawn(
     browserBin,
     [
@@ -229,14 +295,8 @@ async function runLiveMicProbe({ browserBin, previewUrl, wavPath, profileDir, wa
       errors.push(params.exceptionDetails?.exception?.description || 'Exception');
     });
 
-    await client.send('Page.navigate', { url: previewUrl });
-    await openDiagnosticsBench(client);
-    const start = Date.now();
-    while (Date.now() - start < 20_000) {
-      const text = await client.evalJson(`document.body?.innerText || ''`);
-      if (text.includes('YAMNet WASM Ready')) break;
-      await sleep(200);
-    }
+    await client.send('Page.navigate', { url: benchUrl });
+    await waitForModelReady(client, 20_000);
 
     await client.evalJson(`document.querySelector('[data-testid="arm-mic-btn"]').click()`);
     await sleep(waitMs);
@@ -375,7 +435,7 @@ try {
   await waitForHttp(PREVIEW_URL);
   console.log(`[verify] Preview server ready at ${PREVIEW_URL}`);
 
-  // 2. Launch headless Brave with isolated temp profile & ephemeral CDP port
+  // 2. Launch headless Chromium with isolated temp profile & ephemeral CDP port
   browserProc = spawn(
     browserBin,
     [
@@ -454,27 +514,9 @@ try {
     pageExceptions.push(params.exceptionDetails?.exception?.description || 'Unknown exception');
   });
 
-  // 3. Open Hoot UI and expand Diagnostics -> ModelBench
-  await cdp.send('Page.navigate', { url: PREVIEW_URL });
-  await openDiagnosticsBench(cdp);
-
-  // Wait for real MediaPipe YAMNet WASM model to finish loading
-  const modelStart = Date.now();
-  let modelReady = false;
-  while (Date.now() - modelStart < 25_000) {
-    const text = await cdp.evalJson(`document.body?.innerText || ''`);
-    if (text.includes('YAMNet WASM Ready')) {
-      modelReady = true;
-      break;
-    }
-    if (text.includes('Model Load Failed')) {
-      throw new Error(`YAMNet model failed to load in browser:\n${text.slice(0, 600)}`);
-    }
-    await sleep(200);
-  }
-  if (!modelReady) {
-    throw new Error('Timed out waiting for YAMNet WASM Ready state');
-  }
+  // 3. Navigate directly to ?bench=1 (Diagnostics was removed from Options sheet)
+  await cdp.send('Page.navigate', { url: BENCH_URL });
+  await waitForModelReady(cdp, 25_000);
 
   const loadLine = await cdp.evalJson(`
     Array.from(document.querySelectorAll('p')).find(p => p.textContent.includes('yamnet.tflite'))?.textContent || ''
@@ -485,12 +527,12 @@ try {
   const workerActive = workerLine.includes('Web Worker (Off-Thread)');
   console.log(`[verify] Real Model Initialized: ${loadLine} | ${workerLine}`);
 
-  // 4. Trigger the 8-Case Real YAMNet Self-Test in the real browser
+  // 4. Trigger the Real YAMNet Self-Test in the real browser
   await cdp.evalJson(`document.querySelector('[data-testid="run-selftest-btn"]').click()`);
 
   const testStart = Date.now();
   let resultsRendered = false;
-  while (Date.now() - testStart < 25_000) {
+  while (Date.now() - testStart < 30_000) {
     const hasResults = await cdp.evalJson(
       `Boolean(document.querySelector('[data-testid="selftest-results"]'))`,
     );
@@ -501,7 +543,7 @@ try {
     await sleep(200);
   }
   if (!resultsRendered) {
-    throw new Error('Timed out waiting for 8-case YAMNet self-test results');
+    throw new Error('Timed out waiting for YAMNet self-test results');
   }
 
   const report = await cdp.evalJson(`(() => {
@@ -522,6 +564,12 @@ try {
       `  [${badge}] ${row.cells[0]} | expected="${row.cells[1]}" | got="${row.cells[2]}" | top="${row.cells[3]}" | snr="${row.cells[4]}" | ${row.cells[5]}`,
     );
   }
+
+  // Verify v2 granular trigger IDs appear in the self-test rows
+  const expectedV2Ids = ['knock', 'phone_ring', 'alarm_beep', 'whistle', 'custom:mug-clink'];
+  const v2IdsDetected = expectedV2Ids.every((id) =>
+    report.rows.some((r) => r.passed && r.cells[2].includes(id)),
+  );
 
   // 4b. Verify .wav Audio File Upload Probe (AudioContext.decodeAudioData -> real YAMNet)
   const fileProbeOk = await cdp.evalJson(`(async () => {
@@ -551,7 +599,7 @@ try {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     for (let i = 0; i < 30; i++) {
       const el = document.querySelector('[data-testid="file-probe-result"]');
-      if (el) return el.innerText.includes('attention') && el.innerText.includes('Whistling');
+      if (el) return el.innerText.includes('whistle') && el.innerText.includes('Whistling');
       await new Promise(r => setTimeout(r, 150));
     }
     return false;
@@ -600,24 +648,25 @@ try {
       uploadThroughput: 0,
     });
     await cdp.send('Page.reload', { ignoreCache: false });
-    await openDiagnosticsBench(cdp);
-    const offStart = Date.now();
-    while (Date.now() - offStart < 20_000) {
-      const text = await cdp.evalJson(`document.body?.innerText || ''`);
-      if (text.includes('YAMNet WASM Ready')) {
-        offlineReady = true;
-        break;
-      }
-      await sleep(250);
+    try {
+      await waitForModelReady(cdp, 20_000);
+      offlineReady = true;
+    } catch {
+      offlineReady = false;
     }
     if (offlineReady) {
       await cdp.evalJson(`document.querySelector('[data-testid="run-selftest-btn"]').click()`);
       const infStart = Date.now();
-      while (Date.now() - infStart < 20_000) {
-        const scoreText = await cdp.evalJson(
-          `document.querySelector('[data-testid="selftest-score"]')?.textContent || ''`,
-        );
-        if (scoreText.includes('8 / 8')) {
+      while (Date.now() - infStart < 25_000) {
+        const offReport = await cdp.evalJson(`(() => {
+          const rows = Array.from(document.querySelectorAll('[data-testid^="selftest-row-"]'));
+          if (rows.length === 0) return null;
+          return {
+            total: rows.length,
+            passed: rows.filter(tr => Boolean(tr.querySelector('[aria-label="Passed"]'))).length,
+          };
+        })()`);
+        if (offReport && offReport.total === report.rows.length && offReport.passed === offReport.total) {
           offlineInferenceOk = true;
           break;
         }
@@ -636,48 +685,85 @@ try {
   const knockWav = join(tempProfile, 'live-knock-48k.wav');
   const ringWav = join(tempProfile, 'live-doorbell-48k.wav');
   const typingWav = join(tempProfile, 'live-typing-48k.wav');
+  const deskBumpWav = join(tempProfile, 'live-deskbump-48k.wav');
+  const chairThumpWav = join(tempProfile, 'live-chairthump-48k.wav');
   make48kKnockWav(knockWav);
   make48kDoorbellWav(ringWav);
   make48kTypingWav(typingWav);
+  make48kDeskBumpWav(deskBumpWav);
+  make48kChairThumpWav(chairThumpWav);
 
   const liveKnock = await runLiveMicProbe({
     browserBin,
-    previewUrl: PREVIEW_URL,
+    benchUrl: BENCH_URL,
     wavPath: knockWav,
     profileDir: join(tempProfile, 'mic-knock-profile'),
     waitMs: 3800,
   });
   const liveRing = await runLiveMicProbe({
     browserBin,
-    previewUrl: PREVIEW_URL,
+    benchUrl: BENCH_URL,
     wavPath: ringWav,
     profileDir: join(tempProfile, 'mic-ring-profile'),
     waitMs: 3200,
   });
   const liveTyping = await runLiveMicProbe({
     browserBin,
-    previewUrl: PREVIEW_URL,
+    benchUrl: BENCH_URL,
     wavPath: typingWav,
     profileDir: join(tempProfile, 'mic-typing-profile'),
     waitMs: 3200,
   });
+  const liveDeskBump = await runLiveMicProbe({
+    browserBin,
+    benchUrl: BENCH_URL,
+    wavPath: deskBumpWav,
+    profileDir: join(tempProfile, 'mic-deskbump-profile'),
+    waitMs: 3200,
+  });
+  const liveChairThump = await runLiveMicProbe({
+    browserBin,
+    benchUrl: BENCH_URL,
+    wavPath: chairThumpWav,
+    profileDir: join(tempProfile, 'mic-chairthump-profile'),
+    waitMs: 3200,
+  });
+
+  const hasKnockEntry = (entries) => entries.some((e) => e.toLowerCase().includes('door knock'));
+  const hasRingEntry = (entries) =>
+    entries.some((e) => e.toLowerCase().includes('phone ringing') || e.toLowerCase().includes('doorbell'));
+  const hasAlarmEntry = (entries) =>
+    entries.some((e) => e.toLowerCase().includes('appliance beep') || e.toLowerCase().includes('smoke & fire'));
 
   const liveKnockOk =
     liveKnock.armed &&
     liveKnock.disarmedCleanly &&
     liveKnock.errors.length === 0 &&
-    liveKnock.entries.includes('Door Knock');
+    hasKnockEntry(liveKnock.entries);
   const liveRingOk =
     liveRing.armed &&
     liveRing.disarmedCleanly &&
     liveRing.errors.length === 0 &&
-    liveRing.entries.includes('Doorbell & Ring') &&
-    !liveRing.entries.includes('Alarm & Beep');
+    hasRingEntry(liveRing.entries) &&
+    !hasAlarmEntry(liveRing.entries);
   const liveTypingOk =
     liveTyping.armed &&
     liveTyping.disarmedCleanly &&
     liveTyping.errors.length === 0 &&
+    !hasKnockEntry(liveTyping.entries) &&
     liveTyping.entries.length === 0;
+  const liveDeskBumpOk =
+    liveDeskBump.armed &&
+    liveDeskBump.disarmedCleanly &&
+    liveDeskBump.errors.length === 0 &&
+    !hasKnockEntry(liveDeskBump.entries) &&
+    liveDeskBump.entries.length === 0;
+  const liveChairThumpOk =
+    liveChairThump.armed &&
+    liveChairThump.disarmedCleanly &&
+    liveChairThump.errors.length === 0 &&
+    !hasKnockEntry(liveChairThump.entries) &&
+    liveChairThump.entries.length === 0;
 
   const avgLatencyMatch = report.latency.match(/([\d.]+)\s*ms/);
   const avgLatencyMs = avgLatencyMatch ? Number(avgLatencyMatch[1]) : Number.POSITIVE_INFINITY;
@@ -688,15 +774,18 @@ try {
   console.log(`  Local /models/ Requests:   ${modelRequests.length}`);
   console.log(`  Web Worker Active:         ${workerActive}`);
   console.log(`  Worker Avg Inference <25ms:${latencyBudgetOk} (${avgLatencyMs} ms)`);
+  console.log(`  v2 Granular IDs Detected:  ${v2IdsDetected}`);
   console.log(`  Audio File Probe (.wav):   ${fileProbeOk}`);
   console.log(`  Live Mic 48kHz Knock:      ${liveKnockOk} (entries=${JSON.stringify(liveKnock.entries)}, hardMute=${liveKnock.disarmedCleanly})`);
-  console.log(`  Live Mic 48kHz Doorbell:   ${liveRingOk} (entries=${JSON.stringify(liveRing.entries)}, noFalseAlarm=${!liveRing.entries.includes('Alarm & Beep')})`);
+  console.log(`  Live Mic 48kHz Doorbell:   ${liveRingOk} (entries=${JSON.stringify(liveRing.entries)}, noFalseAlarm=${!hasAlarmEntry(liveRing.entries)})`);
   console.log(`  Live Mic 48kHz Typing:     ${liveTypingOk} (entries=${JSON.stringify(liveTyping.entries)}, hardMute=${liveTyping.disarmedCleanly})`);
+  console.log(`  Live Mic 48kHz Desk Bump:  ${liveDeskBumpOk} (entries=${JSON.stringify(liveDeskBump.entries)}, hardMute=${liveDeskBump.disarmedCleanly})`);
+  console.log(`  Live Mic 48kHz ChairThump: ${liveChairThumpOk} (entries=${JSON.stringify(liveChairThump.entries)}, hardMute=${liveChairThump.disarmedCleanly})`);
   console.log(`  Mobile 360px Overflow:     ${mobileOverflow} px`);
   console.log(`  Desktop 1280px Overflow:   ${desktopOverflow} px`);
   console.log(`  Service Worker Activated:  ${swActivated}`);
   console.log(`  Offline Reload YAMNet OK:  ${offlineReady}`);
-  console.log(`  Offline 8/8 Inference OK:  ${offlineInferenceOk}`);
+  console.log(`  Offline All-Pass OK:       ${offlineInferenceOk}`);
   console.log(`  Console Errors:            ${consoleErrors.length}`);
   console.log(`  Page Exceptions:           ${pageExceptions.length}`);
 
@@ -706,8 +795,10 @@ try {
   if (liveKnock.errors.length > 0) console.error('Live knock mic errors:', liveKnock.errors);
   if (liveRing.errors.length > 0) console.error('Live ring mic errors:', liveRing.errors);
   if (liveTyping.errors.length > 0) console.error('Live typing mic errors:', liveTyping.errors);
+  if (liveDeskBump.errors.length > 0) console.error('Live desk bump mic errors:', liveDeskBump.errors);
+  if (liveChairThump.errors.length > 0) console.error('Live chair thump mic errors:', liveChairThump.errors);
 
-  const allPassed = report.rows.length === 8 && report.rows.every((r) => r.passed);
+  const allPassed = report.rows.length > 0 && report.rows.every((r) => r.passed) && v2IdsDetected;
   const ok =
     allPassed &&
     workerActive &&
@@ -716,6 +807,8 @@ try {
     liveKnockOk &&
     liveRingOk &&
     liveTypingOk &&
+    liveDeskBumpOk &&
+    liveChairThumpOk &&
     externalRequests.length === 0 &&
     mobileOverflow <= 0 &&
     desktopOverflow <= 0 &&

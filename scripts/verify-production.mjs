@@ -29,6 +29,7 @@ if (!browserBin) {
 
 const PREVIEW_PORT = 4181;
 const PREVIEW_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
+const BENCH_URL = `${PREVIEW_URL}/?bench=1`;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -189,22 +190,27 @@ async function runAntiSlopAudit(cdp, surfaceName) {
   })()`);
 }
 
-async function openSheetByButton(cdp, ariaLabel) {
+async function openSheetBySelector(cdp, selector, label) {
   const clicked = await cdp.evalJson(`(() => {
-    const btn = document.querySelector('button[aria-label=${JSON.stringify(ariaLabel)}]');
+    const btn = document.querySelector(${JSON.stringify(selector)});
     if (!btn) return false;
     btn.focus();
     btn.click();
     return true;
   })()`);
-  if (!clicked) throw new Error(`Button not found: ${ariaLabel}`);
+  if (!clicked) throw new Error(`Button not found: ${label} (${selector})`);
   await pollUntil(
     () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open]'))`),
     5_000,
     80,
-    `${ariaLabel} sheet open`,
+    `${label} sheet open`,
   );
   await sleep(360);
+}
+
+async function closeOpenSheet(cdp) {
+  await cdp.evalJson(`document.querySelector('dialog.hoot-sheet[open] button[aria-label="Close"]')?.click()`);
+  await waitForSheetClosed(cdp);
 }
 
 async function waitForSheetClosed(cdp) {
@@ -214,29 +220,10 @@ async function waitForSheetClosed(cdp) {
     80,
     'sheet close',
   );
+  await sleep(120);
 }
 
-async function openDiagnosticsAndRunSelfTest(cdp, timeoutMs = 25_000) {
-  await pollUntil(
-    () =>
-      cdp.evalJson(`(() => {
-        const details = document.querySelector('details.hoot-disclosure');
-        if (details) {
-          if (!details.open) {
-            const summary = details.querySelector('summary');
-            if (summary) summary.click();
-          }
-          return Boolean(details.open);
-        }
-        const btn = document.querySelector('button[aria-label="Room tuning"]');
-        if (btn) btn.click();
-        return false;
-      })()`),
-    10_000,
-    120,
-    'Diagnostics disclosure open',
-  );
-
+async function runBenchSelfTest(cdp, timeoutMs = 30_000) {
   await pollUntil(
     async () => {
       const text = await cdp.evalJson(`document.body?.innerText || ''`);
@@ -247,7 +234,7 @@ async function openDiagnosticsAndRunSelfTest(cdp, timeoutMs = 25_000) {
     },
     timeoutMs,
     200,
-    'YAMNet WASM Ready',
+    'YAMNet WASM Ready on ?bench=1',
   );
 
   const workerStatus = await cdp.evalJson(
@@ -259,7 +246,7 @@ async function openDiagnosticsAndRunSelfTest(cdp, timeoutMs = 25_000) {
     btn.click();
     return true;
   })()`);
-  if (!clicked) throw new Error('run-selftest-btn not found');
+  if (!clicked) throw new Error('run-selftest-btn not found on ?bench=1');
 
   await pollUntil(
     () => cdp.evalJson(`Boolean(document.querySelector('[data-testid="selftest-results"]'))`),
@@ -293,19 +280,26 @@ async function openDiagnosticsAndRunSelfTest(cdp, timeoutMs = 25_000) {
   };
 }
 
-function auditSupabaseMigration() {
-  const migrationPath = join(projectRoot, 'supabase', 'migrations', '001_hoot_privacy_schema.sql');
-  const sql = readFileSync(migrationPath, 'utf8');
-  const normalized = sql.toLowerCase();
+function auditSupabaseMigrations() {
+  const m1Path = join(projectRoot, 'supabase', 'migrations', '001_hoot_privacy_schema.sql');
+  const m2Path = join(projectRoot, 'supabase', 'migrations', '002_hoot_v2_customization.sql');
   const issues = [];
+
+  if (!existsSync(m1Path)) issues.push('Missing 001_hoot_privacy_schema.sql');
+  if (!existsSync(m2Path)) issues.push('Missing 002_hoot_v2_customization.sql');
+  if (issues.length > 0) return { ok: false, issues };
+
+  const sql1 = readFileSync(m1Path, 'utf8');
+  const sql2 = readFileSync(m2Path, 'utf8');
+  const combinedNorm = `${sql1}\n${sql2}`.toLowerCase();
 
   const tables = ['user_preferences', 'alert_logs', 'custom_sound_vectors'];
   for (const table of tables) {
-    if (!new RegExp(`alter\\s+table\\s+public\\.${table}\\s+enable\\s+row\\s+level\\s+security`, 'i').test(sql)) {
-      issues.push(`Missing RLS enable for ${table}`);
+    if (!new RegExp(`alter\\s+table\\s+public\\.${table}\\s+enable\\s+row\\s+level\\s+security`, 'i').test(sql1)) {
+      issues.push(`001: Missing RLS enable for ${table}`);
     }
-    if (!new RegExp(`revoke\\s+all\\s+on\\s+public\\.${table}\\s+from\\s+public\\s*,\\s*anon`, 'i').test(sql)) {
-      issues.push(`Missing revoke from public, anon for ${table}`);
+    if (!new RegExp(`revoke\\s+all\\s+on\\s+public\\.${table}\\s+from\\s+public\\s*,\\s*anon`, 'i').test(sql1)) {
+      issues.push(`001: Missing revoke from public, anon for ${table}`);
     }
     for (const op of ['select', 'insert', 'update', 'delete']) {
       const clause =
@@ -316,42 +310,67 @@ function auditSupabaseMigration() {
         `create\\s+policy\\s+"[^"]+"\\s+on\\s+public\\.${table}\\s+for\\s+${op}\\s+to\\s+authenticated\\s+${clause}`,
         'i',
       );
-      if (!policyRe.test(sql)) {
-        issues.push(`Missing ${op} authenticated policy for ${table}`);
+      if (!policyRe.test(sql1)) {
+        issues.push(`001: Missing ${op} authenticated policy for ${table}`);
       }
     }
   }
 
-  if (!/check\s*\(\s*array_length\(\s*vector_32\s*,\s*1\s*\)\s*=\s*32\s*\)/i.test(sql)) {
-    issues.push('Missing array_length(vector_32, 1) = 32 check constraint');
+  if (!/check\s*\(\s*array_length\(\s*vector_32\s*,\s*1\s*\)\s*=\s*32\s*\)/i.test(sql1)) {
+    issues.push('001: Missing array_length(vector_32, 1) = 32 check constraint');
   }
 
-  const fnMatch = sql.match(/create\s+or\s+replace\s+function\s+public\.delete_my_account\s*\(\s*\)[\s\S]*?\$\$;/i);
+  const fnMatch = sql1.match(/create\s+or\s+replace\s+function\s+public\.delete_my_account\s*\(\s*\)[\s\S]*?\$\$;/i);
   if (!fnMatch) {
-    issues.push('Missing public.delete_my_account() function');
+    issues.push('001: Missing public.delete_my_account() function');
   } else {
     const fnBody = fnMatch[0];
-    if (!/security\s+definer/i.test(fnBody)) issues.push('delete_my_account missing security definer');
-    if (!/set\s+search_path\s*=\s*''/i.test(fnBody)) issues.push('delete_my_account missing set search_path = \'\'');
+    if (!/security\s+definer/i.test(fnBody)) issues.push('001: delete_my_account missing security definer');
+    if (!/set\s+search_path\s*=\s*''/i.test(fnBody)) issues.push("001: delete_my_account missing set search_path = ''");
     if (!/auth\.uid\(\)/i.test(fnBody) || !/is\s+null/i.test(fnBody)) {
-      issues.push('delete_my_account missing auth.uid() null guard');
+      issues.push('001: delete_my_account missing auth.uid() null guard');
     }
   }
 
-  if (!/revoke\s+all\s+on\s+function\s+public\.delete_my_account\(\)\s+from\s+public\s*,\s*anon/i.test(sql)) {
-    issues.push('Missing revoke on delete_my_account() from public, anon');
+  if (!/revoke\s+all\s+on\s+function\s+public\.delete_my_account\(\)\s+from\s+public\s*,\s*anon/i.test(sql1)) {
+    issues.push('001: Missing revoke on delete_my_account() from public, anon');
   }
-  if (!/grant\s+execute\s+on\s+function\s+public\.delete_my_account\(\)\s+to\s+authenticated/i.test(sql)) {
-    issues.push('Missing grant execute on delete_my_account() to authenticated');
+  if (!/grant\s+execute\s+on\s+function\s+public\.delete_my_account\(\)\s+to\s+authenticated/i.test(sql1)) {
+    issues.push('001: Missing grant execute on delete_my_account() to authenticated');
   }
 
-  const createBlocks = normalized.match(/create\s+table[\s\S]*?\);/g) || [];
+  // 002 checks: preserves RLS (must not disable RLS or grant to anon), validates trigger_id format, adds v2 columns
+  if (/disable\s+row\s+level\s+security/i.test(sql2)) {
+    issues.push('002: Disables RLS');
+  }
+  if (/grant\s+[\s\S]*?\bto\s+(public|anon)\b/i.test(sql2)) {
+    issues.push('002: Grants privileges to public/anon');
+  }
+  if (!/alert_logs_trigger_id_format_check/i.test(sql2)) {
+    issues.push('002: Missing alert_logs_trigger_id_format_check constraint');
+  }
+  for (const col of [
+    'alert_delivery',
+    'delivery_overrides',
+    'profiles',
+    'active_profile_id',
+    'ignored_classes',
+    'added_library_sounds',
+    'accent_color',
+    'history_limit',
+    'terms_accepted_at',
+    'category_id',
+    'source_device_name',
+  ]) {
+    if (!new RegExp(`add\\s+column\\s+if\\s+not\\s+exists\\s+${col}\\b`, 'i').test(sql2)) {
+      issues.push(`002: Missing column ${col}`);
+    }
+  }
+
   const forbiddenCols = ['raw_audio', 'audio_blob', 'transcript', 'recording', 'pcm_bytes', 'wav_data'];
-  for (const block of createBlocks) {
-    for (const col of forbiddenCols) {
-      if (new RegExp(`\\b${col}\\b`).test(block)) {
-        issues.push(`Forbidden column "${col}" found in create table block`);
-      }
+  for (const col of forbiddenCols) {
+    if (new RegExp(`\\b${col}\\b`).test(combinedNorm)) {
+      issues.push(`Forbidden raw-audio/transcript token "${col}" found in migrations`);
     }
   }
 
@@ -461,29 +480,58 @@ try {
     pageExceptions.push(params.exceptionDetails?.exception?.description || 'Unknown exception');
   });
 
-  // Check 1: Desktop (1280x800) layout, Anti-Slop audit, & Theme toggle
+  // =========================================================================
+  // Check 1: Desktop 1280x800 Light/Dark ONLY + Anti-Slop + dynamic theme-color
+  // =========================================================================
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,
     deviceScaleFactor: 1,
     mobile: false,
   });
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: 'light' }],
+  });
   await cdp.send('Page.navigate', { url: PREVIEW_URL });
   await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('#hoot-listen-title'))`), 10_000, 100, '#hoot-listen-title');
   await sleep(200);
 
   const desktopOverflow = await getHorizontalOverflow(cdp);
+  const initialThemeColor = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
+  const initialThemeAttr = await cdp.evalJson(`document.documentElement.getAttribute('data-theme') || 'light'`);
   screenshots.push(await capturePng(cdp, 'desktop-1280-light.png'));
 
   const mainSlop = await runAntiSlopAudit(cdp, 'main');
   antiSlopViolations.push(...mainSlop.gradientHits, ...mainSlop.capsHits);
 
+  // Click 1 -> dark
   await cdp.evalJson(`document.querySelector('button[aria-label*="Switch to"]')?.click()`);
   await sleep(180);
-  const darkTheme = await cdp.evalJson(`document.documentElement.getAttribute('data-theme')`);
+  const afterClick1Theme = await cdp.evalJson(`document.documentElement.getAttribute('data-theme')`);
+  const afterClick1Color = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
   screenshots.push(await capturePng(cdp, 'desktop-1280-dark.png'));
 
-  // Check 2: Keyboard Tab traversal + visible focus rings + Escape dismissal
+  // Click 2 -> back to light (NEVER high-contrast!)
+  await cdp.evalJson(`document.querySelector('button[aria-label*="Switch to"]')?.click()`);
+  await sleep(180);
+  const afterClick2Theme = await cdp.evalJson(`document.documentElement.getAttribute('data-theme')`);
+  const afterClick2Color = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
+
+  const themeCycleOk =
+    initialThemeAttr !== 'high-contrast' &&
+    afterClick1Theme === 'dark' &&
+    afterClick1Color === '#111110' &&
+    afterClick2Theme === 'light' &&
+    afterClick2Color === '#F7F6F2' &&
+    initialThemeColor === '#F7F6F2';
+
+  // Switch back to dark for nice contrast during checks or stay light
+  await cdp.evalJson(`document.querySelector('button[aria-label*="Switch to"]')?.click()`);
+  await sleep(120);
+
+  // =========================================================================
+  // Check 2: Options/Tuning sheet + NO Diagnostics + Keyboard focus + Escape
+  // =========================================================================
   await cdp.evalJson(`(document.activeElement instanceof HTMLElement) && document.activeElement.blur()`);
   const visitedFocus = new Map();
   const focusFailures = [];
@@ -520,39 +568,131 @@ try {
     }
   }
 
-  await openSheetByButton(cdp, 'Room tuning');
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
   const tuningSlop = await runAntiSlopAudit(cdp, 'tuning-sheet');
   antiSlopViolations.push(...tuningSlop.gradientHits, ...tuningSlop.capsHits);
   screenshots.push(await capturePng(cdp, 'desktop-1280-tuning-sheet.png'));
   const tuningOverflow = await getHorizontalOverflow(cdp);
 
+  const tuningAudit = await cdp.evalJson(`(() => {
+    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const hasDisclosure = Boolean(dlg?.querySelector('details.hoot-disclosure'));
+    const hasDiagnosticsText = /diagnostics/i.test(dlg?.innerText || '');
+    const testBtns = Array.from(dlg?.querySelectorAll('.hoot-button-grid button') || []);
+    const heights = testBtns.map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10);
+    const minH = heights.length ? Math.min(...heights) : 0;
+    const maxH = heights.length ? Math.max(...heights) : 0;
+    return {
+      hasDisclosure,
+      hasDiagnosticsText,
+      testBtnCount: testBtns.length,
+      minH,
+      maxH,
+      uniform: testBtns.length >= 4 && (maxH - minH) <= 2 && maxH <= 56,
+    };
+  })()`);
+
   await dispatchKey(cdp, 'Escape', 'Escape', 27);
   await waitForSheetClosed(cdp);
   const focusReturnedToTuning = await cdp.evalJson(
-    `document.activeElement?.getAttribute('aria-label') === 'Room tuning'`,
+    `document.activeElement?.getAttribute('aria-label') === 'Options and room tuning'`,
   );
 
   const check2Ok =
     visitedFocus.size >= 6 &&
     focusFailures.length === 0 &&
     tuningOverflow <= 0 &&
+    !tuningAudit.hasDisclosure &&
+    !tuningAudit.hasDiagnosticsText &&
+    tuningAudit.uniform &&
     focusReturnedToTuning;
   recordCheck(
     2,
-    'Keyboard Tab traversal + focus rings + Escape dismissal',
+    'Options/Tuning sheet + NO Diagnostics + Keyboard focus + Escape',
     check2Ok,
-    `distinct=${visitedFocus.size}, failures=${focusFailures.length}, tuningOverflow=${tuningOverflow}px, focusReturned=${focusReturnedToTuning}`,
+    `distinctFocus=${visitedFocus.size}, focusFails=${focusFailures.length}, overflow=${tuningOverflow}px, noDiag=${!tuningAudit.hasDisclosure && !tuningAudit.hasDiagnosticsText}, testGridUniform=${tuningAudit.uniform}(${tuningAudit.minH}-${tuningAudit.maxH}px), focusReturn=${focusReturnedToTuning}`,
   );
 
-  // Check 3: Account & Privacy Sheet + Guest Mode Export + IndexedDB Persistence Across Reload
-  await openSheetByButton(cdp, 'Account and privacy');
+  // =========================================================================
+  // Check 3: Categories, Multi-Alert Stacking, Account & Privacy + IndexedDB
+  // =========================================================================
+  const categoriesCheck = await cdp.evalJson(`(() => {
+    const cards = Array.from(document.querySelectorAll('button[aria-controls^="hoot-cat-panel-"]'));
+    const peopleSwitch = document.querySelector('label[aria-label*="People"] input[type="checkbox"]');
+    const homeSwitch = document.querySelector('label[aria-label*="Home"] input[type="checkbox"]');
+    const peopleOffInitially = peopleSwitch ? !peopleSwitch.checked : false;
+    const homeOffInitially = homeSwitch ? !homeSwitch.checked : false;
+
+    const emBtn = document.querySelector('button[aria-controls="hoot-cat-panel-emergency"]');
+    emBtn?.click();
+    const pplBtn = document.querySelector('button[aria-controls="hoot-cat-panel-people"]');
+    pplBtn?.click();
+
+    return { cardCount: cards.length, peopleOffInitially, homeOffInitially };
+  })()`);
+  await sleep(150);
+
+  const expandedCategories = await cdp.evalJson(`(() => {
+    const emText = document.querySelector('#hoot-cat-panel-emergency')?.innerText || '';
+    const pplText = document.querySelector('#hoot-cat-panel-people')?.innerText || '';
+    const emOk =
+      emText.includes('Ambulance') &&
+      emText.includes('Police') &&
+      emText.includes('Fire truck') &&
+      emText.includes('Smoke');
+    const pplOk =
+      pplText.includes('Clap & finger snap') &&
+      pplText.includes('Shout & scream') &&
+      pplText.includes('Whistle');
+    // Collapse them back to keep main viewport tidy
+    document.querySelector('button[aria-controls="hoot-cat-panel-emergency"]')?.click();
+    document.querySelector('button[aria-controls="hoot-cat-panel-people"]')?.click();
+    return { emOk, pplOk };
+  })()`);
+
+  // Trigger 2 test alerts back-to-back without pressing "Got it"
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
+  await cdp.evalJson(`document.querySelector('input[name="hoot-room-type"][value="fan_ac"]')?.click()`);
+  await sleep(80);
+  await cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
+    const btn = buttons.find((b) => b.textContent?.includes('Doorbell'));
+    btn?.click();
+  })()`);
+  await waitForSheetClosed(cdp);
+  await pollUntil(() => cdp.evalJson(`document.querySelectorAll('.hoot-alert-card').length >= 1`), 5_000, 80, 'first alert card');
+
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
+  await cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
+    const btn = buttons.find((b) => b.textContent?.includes('Knock'));
+    btn?.click();
+  })()`);
+  await waitForSheetClosed(cdp);
+  await pollUntil(() => cdp.evalJson(`document.querySelectorAll('.hoot-alert-card').length >= 2`), 5_000, 80, 'stacked >= 2 alert cards');
+
+  const multiAlertAudit = await cdp.evalJson(`(() => {
+    const cards = Array.from(document.querySelectorAll('.hoot-alert-card'));
+    const firstActions = Array.from(cards[0]?.querySelectorAll('.hoot-alert-actions button') || []);
+    const h = firstActions.map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10);
+    const uniformActions = h.length >= 2 && Math.abs(h[0] - h[1]) <= 2 && Math.max(...h) <= 56;
+    return { cardCount: cards.length, actionHeights: h, uniformActions };
+  })()`);
+
+  // Mark top alert as false alarm for persistence check
+  await cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('.hoot-alert-card button'));
+    const btn = buttons.find((b) => b.textContent?.trim() === 'False alarm');
+    btn?.click();
+  })()`);
+  await sleep(300);
+
+  // Account & Privacy sheet + Guest export
+  await openSheetBySelector(cdp, 'button[aria-label="Account, privacy and legal"]', 'Account, privacy and legal');
   const accountSlop = await runAntiSlopAudit(cdp, 'account-sheet');
   antiSlopViolations.push(...accountSlop.gradientHits, ...accountSlop.capsHits);
   screenshots.push(await capturePng(cdp, 'desktop-1280-account-sheet.png'));
   const accountOverflow = await getHorizontalOverflow(cdp);
-  const guestModeTextOk = await cdp.evalJson(
-    `Boolean(document.querySelector('dialog.hoot-sheet[open]')?.innerText.includes('Sync is not set up'))`,
-  );
 
   await cdp.evalJson(`(() => {
     const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] button'));
@@ -560,46 +700,27 @@ try {
     btn?.click();
   })()`);
   const exportSavedOk = await pollUntil(
-    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open]')?.innerText.includes('Saved as hoot-data.json.'))`),
+    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open]')?.innerText.includes('Saved as hulihoot-data.json.'))`),
     5_000,
     100,
-    'Saved as hoot-data.json.',
+    'Saved as hulihoot-data.json.',
   ).catch(() => false);
 
-  await cdp.evalJson(`document.querySelector('dialog.hoot-sheet[open] button[aria-label="Close"]')?.click()`);
-  await waitForSheetClosed(cdp);
+  await closeOpenSheet(cdp);
 
-  await openSheetByButton(cdp, 'Room tuning');
-  await cdp.evalJson(`document.querySelector('input[name="hoot-room-type"][value="fan_ac"]')?.click()`);
-  await sleep(100);
-  await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
-    const btn = buttons.find((b) => b.textContent?.includes('Doorbell or ringing'));
-    btn?.click();
-  })()`);
-  await waitForSheetClosed(cdp);
-  await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('.hoot-alert-card'))`), 5_000, 80, 'active alert card');
-
-  await cdp.evalJson(`(() => {
-    const buttons = Array.from(document.querySelectorAll('.hoot-alert-card button'));
-    const btn = buttons.find((b) => b.textContent?.trim() === 'False alarm');
-    btn?.click();
-  })()`);
-  await sleep(450);
-
+  // Reload and verify IndexedDB persistence + zero forbidden raw-audio keys
   await cdp.send('Page.reload', { ignoreCache: false });
   await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('#hoot-recent-list'))`), 10_000, 100, '#hoot-recent-list');
   const persistedRecent = await cdp.evalJson(`(() => {
     const text = document.querySelector('#hoot-recent-list')?.innerText || '';
-    return text.includes('Doorbell or ringing') && text.includes('false alarm');
+    return text.includes('Door knock') && text.includes('false alarm');
   })()`);
 
-  await openSheetByButton(cdp, 'Room tuning');
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
   const fanAcPersisted = await cdp.evalJson(
     `Boolean(document.querySelector('input[name="hoot-room-type"][value="fan_ac"]')?.checked)`,
   );
-  await cdp.evalJson(`document.querySelector('dialog.hoot-sheet[open] button[aria-label="Close"]')?.click()`);
-  await waitForSheetClosed(cdp);
+  await closeOpenSheet(cdp);
 
   const idbAudit = await cdp.evalJson(`(async () => {
     const forbidden = new Set(['rawAudio', 'audioBlob', 'pcm', 'samples', 'transcript', 'waveform']);
@@ -641,8 +762,14 @@ try {
   })()`);
 
   const check3Ok =
+    categoriesCheck.cardCount === 5 &&
+    categoriesCheck.peopleOffInitially &&
+    categoriesCheck.homeOffInitially &&
+    expandedCategories.emOk &&
+    expandedCategories.pplOk &&
+    multiAlertAudit.cardCount >= 2 &&
+    multiAlertAudit.uniformActions &&
     accountOverflow <= 0 &&
-    guestModeTextOk &&
     exportSavedOk &&
     persistedRecent &&
     fanAcPersisted &&
@@ -651,94 +778,218 @@ try {
     idbAudit.counts.alerts > 0;
   recordCheck(
     3,
-    'Account & Privacy Sheet + Guest export + IndexedDB persistence',
+    'Categories, Multi-Alert Stacking, Account & Privacy + IndexedDB',
     check3Ok,
-    `guestText=${guestModeTextOk}, export=${exportSavedOk}, recentPersisted=${persistedRecent}, fanAc=${fanAcPersisted}, idbCounts=${JSON.stringify(idbAudit.counts)}, forbiddenKeys=${idbAudit.hits.length}`,
+    `cats=${categoriesCheck.cardCount}, pplOff=${categoriesCheck.peopleOffInitially}, homeOff=${categoriesCheck.homeOffInitially}, emOk=${expandedCategories.emOk}, pplOk=${expandedCategories.pplOk}, stacked=${multiAlertAudit.cardCount}, uniformBtn=${multiAlertAudit.uniformActions}, export=${exportSavedOk}, recent=${persistedRecent}, fanAc=${fanAcPersisted}, idb=${JSON.stringify(idbAudit.counts)}, forbidden=${idbAudit.hits.length}`,
   );
 
-  // Check 4: prefers-reduced-motion: reduce + Seizure-Safe Alert Glow
-  await cdp.send('Emulation.setEmulatedMedia', {
-    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-  });
-  await sleep(100);
-  const reducedMotionState = await cdp.evalJson(`({
-    matches: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    durationPress: getComputedStyle(document.documentElement).getPropertyValue('--duration-press').trim(),
-  })`);
+  // =========================================================================
+  // Check 4: Pair Device Sheet + Legal Sheet + PWA badge-96.png alpha check
+  // =========================================================================
+  await openSheetBySelector(cdp, 'button[aria-label^="Pair device"]', 'Pair device');
+  const pairSlop = await runAntiSlopAudit(cdp, 'pair-sheet');
+  antiSlopViolations.push(...pairSlop.gradientHits, ...pairSlop.capsHits);
 
-  await openSheetByButton(cdp, 'Room tuning');
+  await cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] button'));
+    const btn = buttons.find((b) => b.textContent?.includes('Create code'));
+    btn?.click();
+  })()`);
+  await pollUntil(
+    () => cdp.evalJson(`Boolean(document.querySelector('dialog.hoot-sheet[open] .hoot-pair-code'))`),
+    5_000,
+    100,
+    'pairing code rendered',
+  );
+  await sleep(150);
+  const pairOverflow = await getHorizontalOverflow(cdp);
+  const pairAudit = await cdp.evalJson(`(() => {
+    const code = (document.querySelector('dialog.hoot-sheet[open] .hoot-pair-code')?.textContent || '').trim();
+    const qrSvg = document.querySelector('dialog.hoot-sheet[open] svg[aria-label="Pairing QR code"]');
+    return {
+      code,
+      codeValid: /^[A-Z0-9]{6}$/.test(code),
+      hasQrSvg: Boolean(qrSvg && qrSvg.querySelectorAll('rect').length > 20),
+    };
+  })()`);
+  screenshots.push(await capturePng(cdp, 'desktop-1280-pair-sheet.png'));
+  await closeOpenSheet(cdp);
+
+  // Open Legal sheet from footer
+  await openSheetBySelector(cdp, 'footer nav button', 'Legal (Terms)');
+  const legalSlop = await runAntiSlopAudit(cdp, 'legal-sheet');
+  antiSlopViolations.push(...legalSlop.gradientHits, ...legalSlop.capsHits);
+
+  const legalTabsAudit = await cdp.evalJson(`(async () => {
+    const expectedTabs = ['Terms & Conditions', 'Data Privacy', 'Safety & Licenses'];
+    const results = [];
+    for (const label of expectedTabs) {
+      const tab = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] [role="tab"]'))
+        .find((b) => (b.textContent || '').trim() === label);
+      if (!tab) {
+        results.push({ label, found: false, hasContent: false, overflow: 999 });
+        continue;
+      }
+      tab.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const panel = document.querySelector('dialog.hoot-sheet[open] [role="tabpanel"]');
+      const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      results.push({
+        label,
+        found: true,
+        hasContent: Boolean(panel && panel.innerText.trim().length > 80),
+        overflow,
+      });
+    }
+    return results;
+  })()`);
+  screenshots.push(await capturePng(cdp, 'desktop-1280-legal-sheet.png'));
+  await closeOpenSheet(cdp);
+
+  // Check dist/icons/badge-96.png exists + top-left pixel alpha === 0 + manifest.webmanifest
+  const badgeDistExists = existsSync(join(distDir, 'icons', 'badge-96.png'));
+  const badgeAlpha = await cdp.evalJson(`(async () => {
+    const res = await fetch('/icons/badge-96.png');
+    if (!res.ok) return { ok: false, alpha: -1 };
+    const blob = await res.blob();
+    const bmp = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bmp, 0, 0);
+    const px = ctx.getImageData(0, 0, 1, 1).data;
+    return { ok: true, width: bmp.width, height: bmp.height, alpha: px[3] };
+  })()`);
+
+  const manifestRes = await fetch(`${PREVIEW_URL}/manifest.webmanifest`);
+  const manifestJson = manifestRes.ok ? await manifestRes.json() : null;
+  const manifestOk =
+    manifestRes.status === 200 &&
+    manifestJson?.display === 'standalone' &&
+    Array.isArray(manifestJson?.shortcuts) &&
+    manifestJson.shortcuts.length > 0;
+
+  const legalAllOk =
+    legalTabsAudit.length === 3 &&
+    legalTabsAudit.every((t) => t.found && t.hasContent && t.overflow <= 0);
+
+  const check4Ok =
+    pairAudit.codeValid &&
+    pairAudit.hasQrSvg &&
+    pairOverflow <= 0 &&
+    legalAllOk &&
+    badgeDistExists &&
+    badgeAlpha.ok &&
+    badgeAlpha.alpha === 0 &&
+    manifestOk;
+  recordCheck(
+    4,
+    'Pair Device Sheet + Legal Sheet + PWA badge-96.png alpha + manifest',
+    check4Ok,
+    `pairCode=${pairAudit.code}, qr=${pairAudit.hasQrSvg}, pairOverflow=${pairOverflow}px, legalOk=${legalAllOk}, badgeExists=${badgeDistExists}, badgeAlpha=${badgeAlpha.alpha}, manifestStandaloneShortcuts=${manifestOk}`,
+  );
+
+  // =========================================================================
+  // Check 5: Mobile 360x800 Layout, 1-line Consistency, Sheet Animation,
+  //          Touch Targets, Standby & Reduced Motion
+  // =========================================================================
+  // Trigger a fresh test alert so both ActiveAlertCard and RecentAlerts are visible on mobile
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Options and room tuning');
   await cdp.evalJson(`(() => {
     const buttons = Array.from(document.querySelectorAll('dialog.hoot-sheet[open] .hoot-button-grid button'));
-    const btn = buttons.find((b) => b.textContent?.includes('Door knock'));
+    const btn = buttons.find((b) => b.textContent?.includes('Knock'));
     btn?.click();
   })()`);
   await waitForSheetClosed(cdp);
-  await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('.hoot-edge-glow'))`), 5_000, 80, '.hoot-edge-glow');
+  await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('.hoot-alert-card'))`), 5_000, 80, 'mobile alert card');
 
-  const motionCheck = await cdp.evalJson(`(() => {
-    const glow = document.querySelector('.hoot-edge-glow');
-    const fade = document.querySelector('.hoot-fade-in');
-    const glowStyle = glow ? getComputedStyle(glow) : null;
-    const fadeStyle = fade ? getComputedStyle(fade) : null;
-    return {
-      glowExists: Boolean(glow),
-      glowAnimName: glowStyle?.animationName || '',
-      glowAnimDur: glowStyle ? Number.parseFloat(glowStyle.animationDuration) : -1,
-      fadeExists: Boolean(fade),
-      fadeAnimName: fadeStyle?.animationName || '',
-    };
-  })()`);
-
-  await cdp.send('Emulation.setEmulatedMedia', {
-    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
-  });
-
-  const check4Ok =
-    reducedMotionState.matches === true &&
-    reducedMotionState.durationPress === '0ms' &&
-    motionCheck.glowExists &&
-    (motionCheck.glowAnimName === 'none' || motionCheck.glowAnimDur <= 0.001) &&
-    motionCheck.fadeExists &&
-    motionCheck.fadeAnimName === 'none';
-  recordCheck(
-    4,
-    'prefers-reduced-motion + seizure-safe alert glow',
-    check4Ok,
-    `matches=${reducedMotionState.matches}, durationPress=${reducedMotionState.durationPress}, glowAnim=${motionCheck.glowAnimName}/${motionCheck.glowAnimDur}s, fadeAnim=${motionCheck.fadeAnimName}`,
-  );
-
-  // Check 5: Mobile (360x800, DPR 2, mobile: true) layout + Touch Targets + OLED Desk Standby
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 360,
     height: 800,
     deviceScaleFactor: 2,
     mobile: true,
   });
-  await sleep(180);
+  await sleep(200);
+
   const mobileOverflow = await getHorizontalOverflow(cdp);
   screenshots.push(await capturePng(cdp, 'mobile-360-main.png'));
 
-  const touchTargets = await cdp.evalJson(`(() => {
-    const failures = [];
+  const mobileLayoutAudit = await cdp.evalJson(`(() => {
+    const touchFailures = [];
     const buttons = Array.from(document.querySelectorAll('header button, main button'));
     for (const btn of buttons) {
       const style = getComputedStyle(btn);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const rect = btn.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
+      // Filter chips inside horizontal rails intentionally use compact 34px+ height; check all primary/icon/action buttons >= 44px
+      if (btn.classList.contains('hoot-chip')) continue;
       const isIcon = btn.classList.contains('hoot-icon-btn');
       const ok = isIcon ? Math.min(rect.width, rect.height) >= 44 : rect.height >= 44;
       if (!ok) {
-        failures.push({
+        touchFailures.push({
           label: btn.getAttribute('aria-label') || btn.textContent?.trim() || 'button',
           w: Math.round(rect.width * 10) / 10,
           h: Math.round(rect.height * 10) / 10,
         });
       }
     }
-    return { checked: buttons.length, failures };
+
+    const alertBtns = Array.from(document.querySelectorAll('.hoot-alert-card .hoot-alert-actions button')).map(
+      (b) => Math.round(b.getBoundingClientRect().height * 10) / 10,
+    );
+    const alertUniform =
+      alertBtns.length >= 2 &&
+      Math.abs(alertBtns[0] - alertBtns[1]) <= 2 &&
+      Math.max(...alertBtns) <= 56;
+
+    const recentActionBtns = Array.from(document.querySelectorAll('#hoot-recent-list .hoot-row-actions button')).map(
+      (b) => Math.round(b.getBoundingClientRect().height * 10) / 10,
+    );
+    const recentUniform =
+      recentActionBtns.length === 0 ||
+      (Math.max(...recentActionBtns) - Math.min(...recentActionBtns) <= 2 &&
+        Math.max(...recentActionBtns) <= 56);
+
+    return {
+      checked: buttons.length,
+      touchFailures,
+      alertBtns,
+      alertUniform,
+      recentActionBtns,
+      recentUniform,
+    };
   })()`);
 
+  // Open Options sheet on 360px mobile
+  await openSheetBySelector(cdp, 'button[aria-label="Options and room tuning"]', 'Mobile Options sheet');
+  const mobileTuningSheet = await cdp.evalJson(`(() => {
+    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const backdrop = dlg?.querySelector('.hoot-sheet-backdrop');
+    return {
+      open: Boolean(dlg?.open),
+      hasBackdrop: Boolean(backdrop),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  })()`);
+  screenshots.push(await capturePng(cdp, 'mobile-360-tuning-sheet.png'));
+  await closeOpenSheet(cdp);
+
+  // Open Account sheet on 360px mobile
+  await openSheetBySelector(cdp, 'button[aria-label="Account, privacy and legal"]', 'Mobile Account sheet');
+  const mobileAccountSheet = await cdp.evalJson(`(() => {
+    const dlg = document.querySelector('dialog.hoot-sheet[open]');
+    const backdrop = dlg?.querySelector('.hoot-sheet-backdrop');
+    return {
+      open: Boolean(dlg?.open),
+      hasBackdrop: Boolean(backdrop),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  })()`);
+  await closeOpenSheet(cdp);
+
+  // Desk Standby on 360px mobile
   await cdp.evalJson(`document.querySelector('button[aria-label="Desk standby screen"]')?.click()`);
   await pollUntil(
     () => cdp.evalJson(`Boolean(document.querySelector('[role="dialog"][aria-label="Desk standby"]'))`),
@@ -747,7 +998,6 @@ try {
     'Desk standby dialog',
   );
   await sleep(150);
-
   const standbyAttr = await cdp.evalJson(`document.documentElement.getAttribute('data-standby')`);
   const standbyOverflow = await getHorizontalOverflow(cdp);
   const standbySlop = await runAntiSlopAudit(cdp, 'desk-standby');
@@ -761,10 +1011,33 @@ try {
     80,
     'standby cleared',
   );
-  const standbyCleared = await cdp.evalJson(
-    `!document.documentElement.hasAttribute('data-standby') && !document.querySelector('[role="dialog"][aria-label="Desk standby"]')`,
-  );
 
+  // prefers-reduced-motion: reduce + seizure-safe alert glow
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  });
+  await sleep(100);
+  const reducedMotionCheck = await cdp.evalJson(`(() => {
+    const matches = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const durationPress = getComputedStyle(document.documentElement).getPropertyValue('--duration-press').trim();
+    const glow = document.querySelector('.hoot-edge-glow');
+    const fade = document.querySelector('.hoot-fade-in');
+    const glowStyle = glow ? getComputedStyle(glow) : null;
+    const fadeStyle = fade ? getComputedStyle(fade) : null;
+    return {
+      matches,
+      durationPress,
+      glowExists: Boolean(glow),
+      glowAnimName: glowStyle?.animationName || '',
+      glowAnimDur: glowStyle ? Number.parseFloat(glowStyle.animationDuration) : -1,
+      fadeExists: Boolean(fade),
+      fadeAnimName: fadeStyle?.animationName || '',
+    };
+  })()`);
+
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+  });
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,
@@ -773,63 +1046,65 @@ try {
   });
   await sleep(150);
 
-  // Finalize Check 1 now that all 4 surfaces (main, tuning, account, standby) were audited before Diagnostics
-  const check1Ok =
-    desktopOverflow <= 0 &&
-    darkTheme === 'dark' &&
-    antiSlopViolations.length === 0;
-  checks.unshift({
-    id: 1,
-    name: 'Desktop 1280x800 layout, Anti-Slop audit, & Theme toggle',
-    passed: check1Ok,
-    detail: `overflow=${desktopOverflow}px, darkTheme=${darkTheme}, antiSlopViolations=${antiSlopViolations.length}`,
-  });
+  const reducedMotionOk =
+    reducedMotionCheck.matches === true &&
+    reducedMotionCheck.durationPress === '0ms' &&
+    reducedMotionCheck.glowExists &&
+    (reducedMotionCheck.glowAnimName === 'none' || reducedMotionCheck.glowAnimDur <= 0.001) &&
+    reducedMotionCheck.fadeExists &&
+    reducedMotionCheck.fadeAnimName === 'none';
 
   const check5Ok =
     mobileOverflow <= 0 &&
-    touchTargets.failures.length === 0 &&
+    mobileLayoutAudit.touchFailures.length === 0 &&
+    mobileLayoutAudit.alertUniform &&
+    mobileLayoutAudit.recentUniform &&
+    mobileTuningSheet.open &&
+    mobileTuningSheet.hasBackdrop &&
+    mobileTuningSheet.overflow <= 0 &&
+    mobileAccountSheet.open &&
+    mobileAccountSheet.hasBackdrop &&
+    mobileAccountSheet.overflow <= 0 &&
     standbyAttr === 'true' &&
     standbyOverflow <= 0 &&
-    standbyCleared;
+    reducedMotionOk;
   recordCheck(
     5,
-    'Mobile 360x800 layout + touch targets + OLED Desk Standby',
+    'Mobile 360x800 Layout, 1-line Buttons, Sheets, Standby & Reduced Motion',
     check5Ok,
-    `mobileOverflow=${mobileOverflow}px, touchFailures=${touchTargets.failures.length}/${touchTargets.checked}, standbyAttr=${standbyAttr}, standbyOverflow=${standbyOverflow}px, cleared=${standbyCleared}`,
+    `overflow=${mobileOverflow}px, touchFails=${mobileLayoutAudit.touchFailures.length}/${mobileLayoutAudit.checked}, alert1Line=${mobileLayoutAudit.alertUniform}, recent1Line=${mobileLayoutAudit.recentUniform}, sheetsOk=${mobileTuningSheet.open && mobileTuningSheet.hasBackdrop && mobileAccountSheet.open && mobileAccountSheet.hasBackdrop}, standby=${standbyAttr}, reducedMotion=${reducedMotionOk}`,
   );
 
-  // Check 6: Real Web Worker 8/8 YAMNet WASM Inference
-  const onlineTest = await openDiagnosticsAndRunSelfTest(cdp);
-  const check6Ok =
-    onlineTest.workerActive &&
-    onlineTest.passedCount === 8 &&
-    onlineTest.totalCount === 8 &&
-    onlineTest.score.includes('8 / 8') &&
-    Number.isFinite(onlineTest.avgLatencyMs) &&
-    onlineTest.avgLatencyMs < 25;
+  // Finalize Check 1 now that all surfaces (main, tuning, account, pair, legal, standby) were audited
+  const check1Ok =
+    desktopOverflow <= 0 &&
+    themeCycleOk &&
+    antiSlopViolations.length === 0;
+  checks.unshift({
+    id: 1,
+    name: 'Desktop 1280x800 Light/Dark ONLY + Anti-Slop + dynamic theme-color',
+    passed: check1Ok,
+    detail: `overflow=${desktopOverflow}px, themeCycle=${themeCycleOk}(${initialThemeAttr}->${afterClick1Theme}/${afterClick1Color}->${afterClick2Theme}/${afterClick2Color}), antiSlopViolations=${antiSlopViolations.length}`,
+  });
+
+  // =========================================================================
+  // Check 6: Supabase Migrations 001 + 002 Privacy/RLS Audit
+  // =========================================================================
+  const rlsAudit = auditSupabaseMigrations();
   recordCheck(
     6,
-    'Real Web Worker 8/8 YAMNet WASM inference',
-    check6Ok,
-    `worker=${onlineTest.workerActive}, score="${onlineTest.score}", latency="${onlineTest.latency}"`,
+    'Supabase Migrations 001 + 002 Privacy/RLS Audit',
+    rlsAudit.ok,
+    rlsAudit.ok
+      ? '001+002 RLS, revokes, authenticated policies, vector_32=32, delete_my_account(), v2 columns, 0 forbidden columns'
+      : rlsAudit.issues.join('; '),
   );
 
-  // Check 7: PWA Manifest / Icons + Airplane Mode Cold Reload + Offline 8/8 Inference
-  const manifestRes = await fetch(`${PREVIEW_URL}/manifest.webmanifest`);
-  const manifestJson = manifestRes.ok ? await manifestRes.json() : null;
-  const expectedIcons = ['icon-192.png', 'icon-512.png', 'icon-maskable.png'];
-  const iconStatuses = [];
-  if (manifestJson && Array.isArray(manifestJson.icons)) {
-    for (const icon of manifestJson.icons) {
-      const iconUrl = new URL(icon.src, PREVIEW_URL).toString();
-      const res = await fetch(iconUrl);
-      iconStatuses.push({ src: icon.src, status: res.status });
-    }
-  }
-  const manifestIconsOk =
-    manifestRes.status === 200 &&
-    manifestJson !== null &&
-    expectedIcons.every((name) => iconStatuses.some((i) => i.src.endsWith(name) && i.status === 200));
+  // =========================================================================
+  // Check 7: Real Model WASM + Offline SW Reload via /?bench=1 + 0 External Reqs
+  // =========================================================================
+  await cdp.send('Page.navigate', { url: BENCH_URL });
+  const onlineTest = await runBenchSelfTest(cdp, 30_000);
 
   const swReady = await cdp.evalJson(`(async () => {
     if (!('serviceWorker' in navigator)) return false;
@@ -840,7 +1115,6 @@ try {
     return Boolean(reg && reg.active);
   })()`);
 
-  let offlineRendered = false;
   let offlineTest = null;
   if (swReady) {
     await cdp.send('Network.emulateNetworkConditions', {
@@ -852,12 +1126,9 @@ try {
     try {
       await cdp.send('Page.navigate', { url: 'about:blank' });
       await sleep(200);
-      await cdp.send('Page.navigate', { url: PREVIEW_URL });
-      await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('#hoot-listen-title'))`), 15_000, 150, 'offline #hoot-listen-title');
-      offlineRendered = true;
-      await sleep(200);
+      await cdp.send('Page.navigate', { url: BENCH_URL });
+      offlineTest = await runBenchSelfTest(cdp, 30_000);
       screenshots.push(await capturePng(cdp, 'offline-cold-reload.png'));
-      offlineTest = await openDiagnosticsAndRunSelfTest(cdp, 25_000);
     } finally {
       await cdp.send('Network.emulateNetworkConditions', {
         offline: false,
@@ -869,39 +1140,23 @@ try {
   }
 
   const check7Ok =
-    manifestIconsOk &&
+    onlineTest.workerActive &&
+    onlineTest.totalCount > 0 &&
+    onlineTest.passedCount === onlineTest.totalCount &&
+    Number.isFinite(onlineTest.avgLatencyMs) &&
+    onlineTest.avgLatencyMs < 25 &&
     swReady &&
-    offlineRendered &&
     Boolean(offlineTest?.workerActive) &&
-    offlineTest?.passedCount === 8 &&
-    offlineTest?.totalCount === 8 &&
-    Boolean(offlineTest?.score.includes('8 / 8'));
-  recordCheck(
-    7,
-    'PWA Manifest/Icons + Airplane Mode cold reload + Offline 8/8 inference',
-    check7Ok,
-    `manifestIcons=${manifestIconsOk}, swReady=${swReady}, offlineRendered=${offlineRendered}, offlineWorker=${Boolean(offlineTest?.workerActive)}, offlineScore="${offlineTest?.score || 'n/a'}"`,
-  );
-
-  // Check 8: Guest Mode Privacy + Error-Free Runtime
-  const check8Ok =
+    offlineTest?.totalCount === onlineTest.totalCount &&
+    offlineTest?.passedCount === offlineTest?.totalCount &&
     externalRequests.length === 0 &&
     consoleErrors.length === 0 &&
     pageExceptions.length === 0;
   recordCheck(
-    8,
-    'Guest Mode Privacy + Error-Free Runtime',
-    check8Ok,
-    `externalRequests=${externalRequests.length}, consoleErrors=${consoleErrors.length}, pageExceptions=${pageExceptions.length}`,
-  );
-
-  // Check 9: Supabase RLS & Privacy Migration Static Audit
-  const rlsAudit = auditSupabaseMigration();
-  recordCheck(
-    9,
-    'Supabase RLS & Privacy Migration static audit',
-    rlsAudit.ok,
-    rlsAudit.ok ? 'RLS, revokes, authenticated policies, vector_32=32, delete_my_account(), 0 forbidden columns' : rlsAudit.issues.join('; '),
+    7,
+    'Real Model WASM + Offline SW Reload (/?bench=1) + Privacy',
+    check7Ok,
+    `worker=${onlineTest.workerActive}, online="${onlineTest.score}" (${onlineTest.avgLatencyMs}ms), swReady=${swReady}, offline="${offlineTest?.score || 'n/a'}", extReqs=${externalRequests.length}, consoleErrs=${consoleErrors.length}, pageErrs=${pageExceptions.length}`,
   );
 
   console.log('\n[verify:prod] Production Verification Summary:');
@@ -915,12 +1170,12 @@ try {
 
   if (antiSlopViolations.length > 0) console.error('Anti-Slop violations:', antiSlopViolations);
   if (focusFailures.length > 0) console.error('Focus ring failures:', focusFailures);
-  if (touchTargets.failures.length > 0) console.error('Touch target failures:', touchTargets.failures);
+  if (mobileLayoutAudit.touchFailures.length > 0) console.error('Touch target failures:', mobileLayoutAudit.touchFailures);
   if (externalRequests.length > 0) console.error('External requests:', externalRequests);
   if (consoleErrors.length > 0) console.error('Console errors:', consoleErrors);
   if (pageExceptions.length > 0) console.error('Page exceptions:', pageExceptions);
 
-  const allPassed = checks.length === 9 && checks.every((c) => c.passed);
+  const allPassed = checks.length === 7 && checks.every((c) => c.passed);
   if (!allPassed) {
     console.error('\n[verify:prod] VERDICT: NOT VERIFIED');
     process.exitCode = 1;

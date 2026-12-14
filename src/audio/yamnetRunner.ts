@@ -167,7 +167,7 @@ export class YamnetRunner {
           modelAssetPath: LOCAL_MODEL_PATH,
           delegate: 'CPU',
         },
-        maxResults: 20,
+        maxResults: 40,
         scoreThreshold: 0.015,
       });
 

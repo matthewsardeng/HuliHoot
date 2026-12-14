@@ -4,11 +4,13 @@ import { HybridFusionEngine, SELF_MUTE_DURATION_MS } from '../../audio/fusionEng
 import type { AlertEvent, DspFrameMetrics, TriggerId, YamnetFrame } from '../../audio/types';
 import {
   AlertDispatcher,
-  ALERT_VIBRATION_PATTERNS,
+  CHIME_STYLE_SEQUENCES,
+  VIBRATE_PATTERNS,
   WakeLockManager,
   type AlertEnvironment,
   type WakeLockSentinelLike,
 } from '../alertDispatcher';
+import type { ChimeStyle, VibratePattern } from '../../contracts/hootContract';
 
 function makeAlert(triggerId: TriggerId = 'knock', overrides: Partial<AlertEvent> = {}): AlertEvent {
   return {
@@ -40,7 +42,7 @@ class FakeIconLink {
 }
 
 class FakeDocument {
-  title = 'Hoot — On-Device Sound Awareness';
+  title = 'HuliHoot — On-Device Sound Awareness';
   visibilityState: DocumentVisibilityState = 'visible';
   readonly iconLink: FakeIconLink | null;
   readonly listeners = new Map<string, Set<() => void>>();
@@ -157,7 +159,7 @@ afterEach(() => {
 });
 
 describe('AlertDispatcher multi-modal alert delivery', () => {
-  it('triggers distinct vibration patterns for every trigger type', () => {
+  it('triggers distinct vibration patterns for every v2 VibratePattern and honors vibrateEnabled', async () => {
     const vibrate = vi.fn(() => true);
     const doc = new FakeDocument();
     const dispatcher = new AlertDispatcher({
@@ -169,16 +171,95 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
       },
     });
 
-    const triggerIds: TriggerId[] = ['knock', 'doorbell', 'alarm', 'attention', 'custom'];
+    const patterns: VibratePattern[] = ['short', 'double', 'urgent', 'long'];
     const seenPatterns = new Set<string>();
 
-    for (const id of triggerIds) {
-      dispatcher.dispatch(makeAlert(id), { outputMode: 'visual' });
-      expect(vibrate).toHaveBeenLastCalledWith(ALERT_VIBRATION_PATTERNS[id]);
-      seenPatterns.add(JSON.stringify(ALERT_VIBRATION_PATTERNS[id]));
+    for (const pattern of patterns) {
+      const res = await dispatcher.dispatch(makeAlert('knock'), {
+        vibrateEnabled: true,
+        vibratePattern: pattern,
+      });
+      expect(res.vibrated).toBe(true);
+      expect(vibrate).toHaveBeenLastCalledWith([...VIBRATE_PATTERNS[pattern]]);
+      seenPatterns.add(JSON.stringify(VIBRATE_PATTERNS[pattern]));
     }
 
-    expect(seenPatterns.size).toBe(triggerIds.length);
+    expect(seenPatterns.size).toBe(patterns.length);
+
+    vibrate.mockClear();
+    const disabledRes = await dispatcher.dispatch(makeAlert('knock'), {
+      vibrateEnabled: false,
+      vibratePattern: 'urgent',
+    });
+    expect(disabledRes.vibrated).toBe(false);
+    expect(vibrate).not.toHaveBeenCalled();
+
+    dispatcher.dispose();
+  });
+
+  it('plays all 5 distinct chime styles via previewChime and prefers SW notification with /icons/badge-96.png', async () => {
+    const callOrder: string[] = [];
+    const { ctx, startedOscillators } = createFakeAudioContext(callOrder);
+    const onSelfMute = vi.fn();
+    const swNotify = vi.fn(async () => {});
+    const notifSpy = vi.fn();
+
+    class FakeNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+      constructor(title: string, opts?: NotificationOptions) {
+        notifSpy(title, opts);
+      }
+    }
+
+    const dispatcher = new AlertDispatcher({
+      onSelfMute,
+      env: {
+        document: new FakeDocument() as unknown as Document,
+        vibrate: null,
+        NotificationCtor: FakeNotif as unknown as typeof Notification,
+        showServiceWorkerNotification: swNotify,
+        createAudioContext: () => ctx as unknown as AudioContext,
+      },
+    });
+
+    const styles: ChimeStyle[] = ['gentle', 'crisp', 'bell', 'urgent', 'pulse'];
+    for (const style of styles) {
+      startedOscillators.length = 0;
+      const ok = await dispatcher.previewChime(style, 0.8);
+      expect(ok).toBe(true);
+      expect(startedOscillators.length).toBe(CHIME_STYLE_SEQUENCES[style].length);
+    }
+    expect(onSelfMute).toHaveBeenCalledTimes(styles.length);
+
+    const resStack = await dispatcher.dispatch(makeAlert('smoke_fire'), {
+      osNotification: true,
+      osNotificationSound: true,
+      osNotificationStack: true,
+      tabFlash: false,
+    });
+    expect(resStack.notificationSent).toBe(true);
+    expect(resStack.titleFlashed).toBe(false);
+    expect(swNotify).toHaveBeenCalledTimes(1);
+    expect(notifSpy).not.toHaveBeenCalled();
+    const [, stackOpts] = swNotify.mock.calls[0] as unknown as [string, NotificationOptions & { renotify?: boolean }];
+    expect(stackOpts.badge).toBe('/icons/badge-96.png');
+    expect(stackOpts.icon).toBe('/icons/icon-192.png');
+    expect(stackOpts.silent).toBe(false);
+    expect(stackOpts.tag).toBe('hoot-evt-smoke_fire-1');
+
+    await dispatcher.dispatch(makeAlert('knock'), {
+      osNotification: true,
+      osNotificationSound: false,
+      osNotificationStack: false,
+    });
+    const [, latestOpts] = swNotify.mock.calls[1] as unknown as [string, NotificationOptions & { renotify?: boolean }];
+    expect(latestOpts.tag).toBe('hoot-latest');
+    expect(latestOpts.renotify).toBe(true);
+    expect(latestOpts.silent).toBe(true);
+
     dispatcher.dispose();
   });
 

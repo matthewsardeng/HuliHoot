@@ -32,7 +32,7 @@ describe('OledStandby', () => {
   });
 
   it('shows a calm listening screen with wake lock state and an exit', () => {
-    const html = standby({ standbyActive: true, status: 'listening', wakeLockActive: true, activeAlert: null });
+    const html = standby({ standbyActive: true, status: 'listening', wakeLockActive: true, activeAlerts: [], activeAlert: null });
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain('aria-label="Desk standby"');
@@ -43,14 +43,14 @@ describe('OledStandby', () => {
   });
 
   it('offers to start listening when idle and warns about screen sleep', () => {
-    const html = standby({ standbyActive: true, status: 'idle', wakeLockActive: false, activeAlert: null });
+    const html = standby({ standbyActive: true, status: 'idle', wakeLockActive: false, activeAlerts: [], activeAlert: null });
     expect(html).toContain('Not listening');
     expect(html).toContain('Start listening');
     expect(html).toContain('Screen may turn off. Keep the phone plugged in.');
   });
 
   it('switches to a large alert display with a dismiss control', () => {
-    const html = standby({ standbyActive: true, status: 'listening', activeAlert: alert });
+    const html = standby({ standbyActive: true, status: 'listening', activeAlerts: [alert], activeAlert: alert });
     expect(html).toContain('Door knock');
     expect(html).toContain('Heard at');
     expect(html).toContain('Got it');
@@ -59,15 +59,23 @@ describe('OledStandby', () => {
 });
 
 describe('AlertEdgeGlow', () => {
-  it('renders nothing without an alert', () => {
+  it('renders nothing without an alert or when mode is off', () => {
     expect(renderToStaticMarkup(createElement(AlertEdgeGlow, { alert: null }))).toBe('');
+    expect(renderToStaticMarkup(createElement(AlertEdgeGlow, { alert, mode: 'off' }))).toBe('');
   });
 
-  it('draws a hidden frame in the trigger accent with no announcement', () => {
-    const html = renderToStaticMarkup(createElement(AlertEdgeGlow, { alert }));
+  it('draws a hidden edge_glow frame in unified --hoot-accent with no announcement', () => {
+    const html = renderToStaticMarkup(createElement(AlertEdgeGlow, { alert, mode: 'edge_glow' }));
     expect(html).toContain('aria-hidden="true"');
-    expect(html).toContain('var(--accent-knock)');
+    expect(html).toContain('hoot-edge-glow');
+    expect(html).toContain('var(--hoot-accent)');
     expect(html).not.toContain('aria-live');
+  });
+
+  it('supports seizure-safe full_flash mode', () => {
+    const html = renderToStaticMarkup(createElement(AlertEdgeGlow, { alert, mode: 'full_flash' }));
+    expect(html).toContain('hoot-full-flash');
+    expect(html).toContain('aria-hidden="true"');
   });
 });
 

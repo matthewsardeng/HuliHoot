@@ -1,4 +1,4 @@
-# Hoot
+# HuliHoot
 
 Offline-first, privacy-preserving visual sound awareness PWA for desktop and mobile. Built with React, TypeScript, Vite, Tailwind CSS, on-device WebAssembly MediaPipe YAMNet, and deterministic 32-band DSP calibration.
 
@@ -32,7 +32,7 @@ pnpm verify:prod
 Deploy as a static HTTPS site on Vercel using the repository's [vercel.json](./vercel.json) (which sets immutable model/WASM caching, service worker and manifest revalidation, security headers, and SPA rewrites).
 
 - **Optional environment variables**: Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Vercel project settings to enable opt-in cloud sync.
-- **Guest Mode default**: When those variables are unset, Hoot runs 100% locally in offline Guest Mode with zero external runtime requests.
+- **Guest Mode default**: When those variables are unset, HuliHoot runs 100% locally in offline Guest Mode with zero external runtime requests.
 
 ## Real-Device Release Checklist
 

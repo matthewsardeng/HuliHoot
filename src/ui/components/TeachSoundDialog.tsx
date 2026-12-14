@@ -1,6 +1,7 @@
-import { Mic } from 'lucide-react';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import type { CustomFingerprint, HootActions, HootSnapshot } from '../../contracts';
+import { CUSTOM_ICON_CHOICES, getIconForTrigger } from '../copy';
+import { HootIcon, type HootIconName } from '../icons/HootIcon';
 import { Sheet } from './Sheet';
 
 export interface TeachSoundDialogProps {
@@ -9,6 +10,8 @@ export interface TeachSoundDialogProps {
   snapshot: HootSnapshot;
   actions: HootActions;
 }
+
+const MAX_CUSTOM_SOUNDS = 8;
 
 type RetryQuality = Exclude<CustomFingerprint['quality'], 'good'>;
 
@@ -19,7 +22,7 @@ const RETRY_COPY: Record<RetryQuality, { title: string; detail: string }> = {
   },
   too_noisy: {
     title: 'There was too much other noise',
-    detail: 'Wait for a quieter moment, or tune Hoot to your room first.',
+    detail: 'Wait for a quieter moment, or tune HuliHoot to your room first.',
   },
   too_short: {
     title: 'That was too short',
@@ -29,15 +32,17 @@ const RETRY_COPY: Record<RetryQuality, { title: string; detail: string }> = {
 
 export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoundDialogProps) {
   const [label, setLabel] = useState('');
+  const [icon, setIcon] = useState<HootIconName>('spark');
   const [attempted, setAttempted] = useState(false);
   const [missingLabel, setMissingLabel] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
 
-  const { teach, customFingerprint } = snapshot;
+  const { teach, customFingerprints } = snapshot;
+  const atLimit = customFingerprints.length >= MAX_CUSTOM_SOUNDS;
   const percent = Math.round(Math.min(1, Math.max(0, teach.progress)) * 100);
   const result = attempted && !teach.active ? teach.lastResult : null;
 
@@ -50,6 +55,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
 
   const record = async (event?: FormEvent) => {
     event?.preventDefault();
+    if (atLimit) return;
     const clean = label.trim();
     if (!clean) {
       setMissingLabel(true);
@@ -59,19 +65,20 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
     setFailed(false);
     setAttempted(true);
     try {
-      await actions.startTeachSound(clean);
+      await actions.startTeachSound(clean, icon);
+      setLabel('');
     } catch {
       setFailed(true);
     }
   };
 
-  const remove = async () => {
-    setRemoving(true);
+  const removeSound = async (id: string) => {
+    setRemovingId(id);
     try {
-      await actions.clearCustomSound();
+      await actions.deleteCustomSound(id);
       setAttempted(false);
     } finally {
-      setRemoving(false);
+      setRemovingId(null);
     }
   };
 
@@ -80,7 +87,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
       open={open}
       onClose={onClose}
       title="Teach a sound"
-      description="Hoot can learn one sound from your home, like your own doorbell."
+      description={`HuliHoot can learn up to ${MAX_CUSTOM_SOUNDS} sounds from your home, like your own doorbell or kettle.`}
     >
       <form className="hoot-sheet-section" onSubmit={record} noValidate>
         <div className="hoot-field">
@@ -94,7 +101,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
             maxLength={40}
             placeholder="My doorbell"
             value={label}
-            disabled={teach.active}
+            disabled={teach.active || atLimit}
             aria-invalid={missingLabel ? true : undefined}
             aria-describedby={missingLabel ? `${errorId} ${hintId}` : hintId}
             onChange={(event) => {
@@ -109,8 +116,35 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
           ) : null}
         </div>
 
+        <div className="flex flex-col gap-2">
+          <span className="hoot-small font-semibold">Pick an icon</span>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Custom sound icon">
+            {CUSTOM_ICON_CHOICES.map((choice) => (
+              <button
+                key={choice.name}
+                type="button"
+                className="hoot-chip"
+                style={{ minHeight: 38, paddingInline: 10 }}
+                aria-pressed={icon === choice.name}
+                disabled={teach.active || atLimit}
+                onClick={() => setIcon(choice.name)}
+                title={choice.label}
+              >
+                <HootIcon
+                  name={choice.name}
+                  size={17}
+                  style={{ color: icon === choice.name ? 'currentColor' : 'var(--hoot-accent)' }}
+                />
+                <span className="hoot-xs">{choice.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
         <p id={hintId} className="hoot-muted hoot-small m-0">
-          Make the sound once after you press Record. Hoot listens for 2 seconds.
+          {atLimit
+            ? `You have reached the limit of ${MAX_CUSTOM_SOUNDS} custom sounds. Remove one below to record another.`
+            : 'Make the sound once after you press Record. HuliHoot listens for 2 seconds.'}
         </p>
 
         {teach.active ? (
@@ -135,33 +169,60 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
           {result ? <TeachResult result={result} /> : null}
           {failed ? (
             <p role="alert" className="hoot-error-text hoot-small m-0">
-              Hoot could not use the microphone. Check it and try again.
+              HuliHoot could not use the microphone. Check it and try again.
             </p>
           ) : null}
         </div>
 
-        <button type="submit" className="hoot-btn hoot-btn-primary hoot-btn-block" disabled={teach.active}>
-          <Mic size={18} aria-hidden="true" />
-          {teach.active ? 'Listening' : !result ? 'Record' : result.quality === 'good' ? 'Record again' : 'Try again'}
+        <button
+          type="submit"
+          className="hoot-btn hoot-btn-primary hoot-btn-block"
+          disabled={teach.active || atLimit}
+        >
+          <HootIcon name="mic" size={18} />
+          {teach.active ? 'Listening' : !result ? 'Record' : result.quality === 'good' ? 'Record another' : 'Try again'}
         </button>
       </form>
 
-      {customFingerprint ? (
+      {customFingerprints.length > 0 ? (
         <section className="hoot-sheet-section" aria-labelledby="hoot-taught-sound-title">
           <div>
             <h3 id="hoot-taught-sound-title" className="hoot-section-title">
-              Your sound
+              Your sounds ({customFingerprints.length}/{MAX_CUSTOM_SOUNDS})
             </h3>
-            <p className="hoot-muted hoot-small m-0 mt-1">Hoot is listening for "{customFingerprint.label}".</p>
+            <p className="hoot-muted hoot-small m-0 mt-1">
+              Stored locally as compact spectral summaries — never playable audio.
+            </p>
           </div>
-          <button
-            type="button"
-            className="hoot-btn hoot-btn-danger hoot-btn-block"
-            onClick={remove}
-            disabled={removing || teach.active}
-          >
-            Remove this sound
-          </button>
+          <ul className="m-0 list-none p-0">
+            {customFingerprints.map((fp) => {
+              const trigId = `custom:${fp.id}`;
+              const enabled = fp.enabled ?? snapshot.enabledTriggers[trigId] ?? true;
+              return (
+                <li key={fp.id} className="hoot-row">
+                  <span className="hoot-glyph">
+                    <HootIcon name={getIconForTrigger(trigId, customFingerprints)} size={18} />
+                  </span>
+                  <div className="hoot-row-text">
+                    <div className="hoot-row-title">{fp.label}</div>
+                    <div className="hoot-row-detail">{enabled ? 'Listening' : 'Paused'}</div>
+                  </div>
+                  <div className="hoot-row-actions">
+                    <button
+                      type="button"
+                      className="hoot-btn hoot-btn-compact hoot-btn-danger"
+                      disabled={removingId === fp.id || teach.active}
+                      onClick={() => void removeSound(fp.id)}
+                      aria-label={`Remove ${fp.label}`}
+                    >
+                      <HootIcon name="trash" size={15} />
+                      Remove
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ) : null}
 
@@ -178,7 +239,7 @@ function TeachResult({ result }: { result: CustomFingerprint }) {
       <div className="hoot-callout">
         <p className="m-0 font-semibold">Got it</p>
         <p className="hoot-muted hoot-small m-0 mt-1">
-          Hoot learned "{result.label}" and will let you know when it hears it.
+          HuliHoot learned "{result.label}" and will let you know when it hears it.
         </p>
       </div>
     );

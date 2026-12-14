@@ -8,9 +8,43 @@ export const DSP_BAND_COUNT = 32;
 export const DSP_FFT_SIZE = 1024;
 export const DSP_MIN_FREQ_HZ = 80;
 export const DSP_MAX_FREQ_HZ = 7600;
+export const DSP_HIGHPASS_CUTOFF_HZ = 100;
 const EPS = 1e-10;
 const MIN_DB = -100;
 const FLOOR_OVERSUBTRACT = 1.5;
+
+/**
+ * 1st-order RC high-pass filter applied to a fresh scratch copy of mono PCM samples
+ * so sub-100 Hz desk thumps, HVAC rumble, and mic handling vibrations are stripped
+ * before RMS, peak, crest factor, and FFT analysis.
+ */
+export function highPassFilter(
+  samples: Float32Array,
+  sampleRate: number,
+  cutoffHz = DSP_HIGHPASS_CUTOFF_HZ,
+): Float32Array {
+  const n = samples.length;
+  const out = new Float32Array(n);
+  if (n === 0 || sampleRate <= 0 || cutoffHz <= 0) {
+    out.set(samples);
+    return out;
+  }
+  const rc = 1 / (2 * Math.PI * cutoffHz);
+  const dt = 1 / sampleRate;
+  const alpha = rc / (rc + dt);
+
+  let prevX = samples[0];
+  let prevY = 0;
+  out[0] = 0;
+  for (let i = 1; i < n; i++) {
+    const x = samples[i];
+    const y = alpha * (prevY + x - prevX);
+    out[i] = y;
+    prevX = x;
+    prevY = y;
+  }
+  return out;
+}
 
 /** Precomputed Hann window cache keyed by frame length. */
 const hannCache = new Map<number, Float32Array>();
@@ -162,10 +196,20 @@ export function analyzePcmFrame(
   timestampMs: number,
 ): DspFrameMetrics {
   const n = samples.length;
+  let rawPeak = 0;
+  for (let i = 0; i < n; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > rawPeak) rawPeak = abs;
+  }
+  const isClipping = rawPeak >= 0.98;
+
+  // Strip sub-100 Hz desk thumps / HVAC / handling rumble on a scratch copy
+  const filtered = highPassFilter(samples, sampleRate, DSP_HIGHPASS_CUTOFF_HZ);
+
   let sumSq = 0;
   let peak = 0;
   for (let i = 0; i < n; i++) {
-    const s = samples[i];
+    const s = filtered[i];
     const abs = Math.abs(s);
     if (abs > peak) peak = abs;
     sumSq += s * s;
@@ -175,7 +219,6 @@ export function analyzePcmFrame(
   const rmsDb = Math.max(MIN_DB, 20 * Math.log10(rms + EPS));
   const peakDb = Math.max(MIN_DB, 20 * Math.log10(peak + EPS));
   const crestFactorDb = rms > 1e-6 ? Math.max(0, peakDb - rmsDb) : 0;
-  const isClipping = peak >= 0.98;
 
   // Prepare windowed FFT buffer (latest DSP_FFT_SIZE samples, zero-padded if shorter)
   const fftSize = DSP_FFT_SIZE;
@@ -185,7 +228,7 @@ export function analyzePcmFrame(
   const offset = Math.max(0, n - fftSize);
   const copyLen = Math.min(n, fftSize);
   for (let i = 0; i < copyLen; i++) {
-    real[i] = samples[offset + i] * win[i];
+    real[i] = filtered[offset + i] * win[i];
   }
 
   fftRadix2(real, imag);
@@ -325,12 +368,16 @@ export function computeRoomBaseline(
     frameCount: frames.length,
     floorRmsDb,
     bandFloorDb,
+    calibratedFloorRmsDb: floorRmsDb,
+    calibratedBandFloorDb: new Float32Array(bandFloorDb),
   };
 }
 
 /**
  * Slowly adapts the room noise floor via EMA ONLY when the frame looks like
  * ambient background (not a transient or loud event).
+ * When the user has calibrated a room baseline (`calibratedAtMs > 0`), the adaptive
+ * floor never drops more than 2 dB below the calibrated anchor.
  */
 export function updateAdaptiveBaseline(
   baseline: RoomBaseline,
@@ -342,17 +389,31 @@ export function updateAdaptiveBaseline(
     return baseline;
   }
 
+  const isCalibrated = baseline.calibratedAtMs > 0;
+  const minRmsFloor =
+    isCalibrated && baseline.calibratedFloorRmsDb !== undefined
+      ? baseline.calibratedFloorRmsDb - 2
+      : MIN_DB;
+
   const nextBandFloor = new Float32Array(DSP_BAND_COUNT);
   for (let b = 0; b < DSP_BAND_COUNT; b++) {
     const current = baseline.bandFloorDb[b];
     const measured = frame.bandDb[b];
     // Adapt downward slightly faster than upward so floor recovers quickly after noise stops
     const rate = measured < current ? alpha * 1.5 : alpha;
-    nextBandFloor[b] = current + rate * (measured - current);
+    let updated = current + rate * (measured - current);
+    if (isCalibrated && baseline.calibratedBandFloorDb) {
+      const minBand = baseline.calibratedBandFloorDb[b] - 2;
+      if (updated < minBand) updated = minBand;
+    }
+    nextBandFloor[b] = updated;
   }
 
   const rmsRate = frame.rmsDb < baseline.floorRmsDb ? alpha * 1.5 : alpha;
-  const nextFloorRms = baseline.floorRmsDb + rmsRate * (frame.rmsDb - baseline.floorRmsDb);
+  let nextFloorRms = baseline.floorRmsDb + rmsRate * (frame.rmsDb - baseline.floorRmsDb);
+  if (isCalibrated && nextFloorRms < minRmsFloor) {
+    nextFloorRms = minRmsFloor;
+  }
 
   return {
     ...baseline,
@@ -509,6 +570,7 @@ export function matchCustomFingerprint(
 export interface DspWindowSummary {
   dsp: DspFrameMetrics;
   bestCustomSimilarity: number;
+  bestCustomSimilarities: Record<string, number>;
 }
 
 /**
@@ -518,14 +580,22 @@ export interface DspWindowSummary {
  */
 export class DspWindowTracker {
   private readonly windowMs: number;
-  private entries: Array<{ frame: DspFrameMetrics; customSimilarity: number }> = [];
+  private entries: Array<{
+    frame: DspFrameMetrics;
+    customSimilarity: number;
+    customSimilarities?: Record<string, number>;
+  }> = [];
 
   constructor(windowMs = 975) {
     this.windowMs = windowMs;
   }
 
-  push(frame: DspFrameMetrics, customSimilarity = 0): void {
-    this.entries.push({ frame, customSimilarity });
+  push(
+    frame: DspFrameMetrics,
+    customSimilarity = 0,
+    customSimilarities?: Record<string, number>,
+  ): void {
+    this.entries.push({ frame, customSimilarity, customSimilarities });
     this.prune(frame.timestampMs);
   }
 
@@ -536,27 +606,19 @@ export class DspWindowTracker {
   summarize(nowMs: number, fallbackFrame: DspFrameMetrics): DspWindowSummary {
     this.prune(nowMs);
     if (this.entries.length === 0) {
-      return { dsp: fallbackFrame, bestCustomSimilarity: 0 };
+      return { dsp: fallbackFrame, bestCustomSimilarity: 0, bestCustomSimilarities: {} };
     }
 
-    let maxRmsDb = -100;
-    let maxPeak = 0;
-    let maxRmsSnrDb = 0;
-    let maxBandSnrDb = 0;
-    let maxEffectiveSnrDb = 0;
-    let peakActiveCrest = -1;
+    let maxEffectiveSnrDb = -1;
     let peakActiveTonality = -1;
     let hasRecentClipping = false;
     let peakSnrEntry = this.entries[0];
     let bestCustomEntry: { frame: DspFrameMetrics; customSimilarity: number } | null = null;
+    const bestCustomSimilarities: Record<string, number> = {};
 
     const clipCutoffMs = nowMs - 350;
     for (const entry of this.entries) {
       const f = entry.frame;
-      if (f.rmsDb > maxRmsDb) maxRmsDb = f.rmsDb;
-      if (f.peak > maxPeak) maxPeak = f.peak;
-      if (f.rmsSnrDb > maxRmsSnrDb) maxRmsSnrDb = f.rmsSnrDb;
-      if (f.bandSnrDb > maxBandSnrDb) maxBandSnrDb = f.bandSnrDb;
       if (f.effectiveSnrDb > maxEffectiveSnrDb) {
         maxEffectiveSnrDb = f.effectiveSnrDb;
         peakSnrEntry = entry;
@@ -564,36 +626,45 @@ export class DspWindowTracker {
       if (f.isClipping && f.timestampMs >= clipCutoffMs) {
         hasRecentClipping = true;
       }
-      if (f.effectiveSnrDb >= 6) {
-        if (f.crestFactorDb > peakActiveCrest) peakActiveCrest = f.crestFactorDb;
-        if (f.tonalityDb > peakActiveTonality) peakActiveTonality = f.tonalityDb;
+      if (f.effectiveSnrDb >= 6 && f.tonalityDb > peakActiveTonality) {
+        peakActiveTonality = f.tonalityDb;
       }
-      if (
-        f.effectiveSnrDb >= 10 &&
-        entry.customSimilarity > (bestCustomEntry?.customSimilarity ?? 0)
-      ) {
-        bestCustomEntry = entry;
+      if (f.effectiveSnrDb >= 10) {
+        if (entry.customSimilarity > (bestCustomEntry?.customSimilarity ?? 0)) {
+          bestCustomEntry = entry;
+        }
+        if (entry.customSimilarities) {
+          for (const [id, sim] of Object.entries(entry.customSimilarities)) {
+            if (sim > (bestCustomSimilarities[id] ?? 0)) {
+              bestCustomSimilarities[id] = sim;
+            }
+          }
+        }
       }
     }
 
-    const repBandDb = bestCustomEntry ? bestCustomEntry.frame.bandDb : peakSnrEntry.frame.bandDb;
+    // Read crestFactorDb, lowMidDominanceDb, rmsSnrDb, bandSnrDb coherently from
+    // peakSnrEntry.frame so metrics from unrelated quiet/click frames never cross-pollinate.
+    const peakFrame = peakSnrEntry.frame;
+    const repBandDb = bestCustomEntry ? bestCustomEntry.frame.bandDb : peakFrame.bandDb;
 
     return {
       dsp: {
         timestampMs: nowMs,
-        rmsDb: maxRmsDb,
-        peak: maxPeak,
+        rmsDb: peakFrame.rmsDb,
+        peak: peakFrame.peak,
         isClipping: hasRecentClipping,
-        crestFactorDb: peakActiveCrest >= 0 ? peakActiveCrest : fallbackFrame.crestFactorDb,
-        tonalityDb: peakActiveTonality >= 0 ? peakActiveTonality : fallbackFrame.tonalityDb,
-        lowMidDominanceDb: peakSnrEntry.frame.lowMidDominanceDb,
+        crestFactorDb: peakFrame.crestFactorDb,
+        tonalityDb: peakActiveTonality >= 0 ? peakActiveTonality : peakFrame.tonalityDb,
+        lowMidDominanceDb: peakFrame.lowMidDominanceDb,
         bandDb: repBandDb,
-        rmsSnrDb: maxRmsSnrDb,
-        bandSnrDb: maxBandSnrDb,
-        effectiveSnrDb: maxEffectiveSnrDb,
+        rmsSnrDb: peakFrame.rmsSnrDb,
+        bandSnrDb: peakFrame.bandSnrDb,
+        effectiveSnrDb: peakFrame.effectiveSnrDb,
         floorRmsDb: fallbackFrame.floorRmsDb,
       },
       bestCustomSimilarity: bestCustomEntry?.customSimilarity ?? 0,
+      bestCustomSimilarities,
     };
   }
 

@@ -102,10 +102,9 @@ export function evaluateAudioClipWithModel(params: {
   const fusion = new HybridFusionEngine({
     presetId: 'quiet',
     enabledTriggers: {
-      knock: true,
-      doorbell: true,
-      alarm: true,
-      attention: enableAttention,
+      whistle: enableAttention,
+      clap_snap: enableAttention,
+      shout: enableAttention,
       custom: true,
     },
   });
@@ -163,7 +162,7 @@ export function evaluateAudioClipWithModel(params: {
       dsp: repDsp,
       baseline,
       yamnet: chunk,
-      customFingerprint,
+      customFingerprints: customFingerprint ? [customFingerprint] : [],
       dspDoublePulseDetected: i === yamnetChunks.length - 1 ? dspDoublePulse : false,
       customSimilarityOverride: customFingerprint ? chunkMaxCustomSim : undefined,
     });
@@ -248,12 +247,10 @@ export function runRealModelSelfTest(
     quietBaseline,
     4000,
   );
-  const customFingerprint = extractCustomFingerprint(
-    customTeachFrames,
-    quietBaseline,
-    'Mug Clink',
-    6000,
-  );
+  const customFingerprint: CustomFingerprint = {
+    ...extractCustomFingerprint(customTeachFrames, quietBaseline, 'Mug Clink', 6000),
+    id: 'mug-clink',
+  };
 
   const results: ModelSelfTestCaseResult[] = fixtures.map((fixture) => {
     const pcm = fixture.generate();

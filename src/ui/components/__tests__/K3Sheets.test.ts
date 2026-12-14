@@ -2,10 +2,16 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MockHootAdapter } from '../../../contracts/mockAdapter';
-import type { HootSnapshot } from '../../../contracts';
+import type { AlertEvent, HootSnapshot } from '../../../contracts';
 import { AccountPrivacySheet, describeSync } from '../AccountPrivacySheet';
+import { CategorySoundList } from '../CategorySoundList';
+import { LegalSheet } from '../LegalSheet';
+import { ListenInstrument } from '../ListenInstrument';
+import { PairDeviceSheet } from '../PairDeviceSheet';
+import { ProfileBar } from '../ProfileBar';
 import { Sheet } from '../Sheet';
 import { TeachSoundDialog } from '../TeachSoundDialog';
+import { TopBar } from '../TopBar';
 import { TuningSheet, describeSensitivity } from '../TuningSheet';
 
 const controller = new MockHootAdapter();
@@ -29,38 +35,82 @@ describe('Sheet', () => {
     expect(html).toBe('');
   });
 
-  it('renders a labelled dialog with a close button when open', () => {
+  it('renders a labelled dialog with dedicated backdrop and close button when open', () => {
     const html = renderToStaticMarkup(
-      createElement(Sheet, { open: true, onClose: noop, title: 'Room tuning', description: 'Desc', children: 'Body' }),
+      createElement(Sheet, { open: true, onClose: noop, title: 'Options and tuning', description: 'Desc', children: 'Body' }),
     );
     expect(html).toContain('<dialog');
+    expect(html).toContain('hoot-sheet-backdrop');
     expect(html).toContain('aria-labelledby=');
     expect(html).toContain('aria-describedby=');
     expect(html).toContain('aria-label="Close"');
-    expect(html).toContain('Room tuning');
+    expect(html).toContain('Options and tuning');
     expect(html).toContain('Body');
   });
 });
 
+describe('TopBar', () => {
+  it('toggles strictly between light and dark mode with 5 icons', () => {
+    const lightHtml = renderToStaticMarkup(
+      createElement(TopBar, {
+        theme: 'light',
+        onThemeChange: noop,
+        onOpenPair: noop,
+        onOpenStandby: noop,
+        onOpenTuning: noop,
+        onOpenAccount: noop,
+      }),
+    );
+    expect(lightHtml).toContain('Switch to dark mode');
+    expect(lightHtml).not.toContain('high-contrast');
+    expect(lightHtml).not.toContain('High contrast');
+    expect(lightHtml).toContain('Pair device');
+
+    const darkHtml = renderToStaticMarkup(
+      createElement(TopBar, {
+        theme: 'dark',
+        onThemeChange: noop,
+        relayConnected: true,
+        onOpenPair: noop,
+        onOpenStandby: noop,
+        onOpenTuning: noop,
+        onOpenAccount: noop,
+      }),
+    );
+    expect(darkHtml).toContain('Switch to light mode');
+    expect(darkHtml).toContain('Pair device (connected)');
+  });
+});
+
 describe('TuningSheet', () => {
-  it('shows presets, sensitivity, output and test sections', () => {
+  it('shows presets, delivery controls, appearance swatches, and test alerts with zero Diagnostics', () => {
     const html = renderToStaticMarkup(createElement(TuningSheet, { open: true, onClose: noop, snapshot: base, actions }));
-    for (const text of ['Tune to my room', 'Quiet', 'Fan or AC', 'Loud room', 'Reset all', 'Show on screen', 'Play a chime in your headphones', 'Test an alert', 'Door knock']) {
+    for (const text of [
+      'Tune to my room',
+      'Quiet',
+      'Fan or AC',
+      'Loud room',
+      'How alerts reach you',
+      'Play a chime in your headphones',
+      'Owl Amber',
+      'Soft Indigo',
+      'Test an alert',
+      'Knock',
+    ]) {
       expect(html).toContain(text);
     }
-    expect(html).toContain('type="range"');
     expect(html).not.toContain('Diagnostics');
     expectCleanCopy(html);
   });
 
-  it('shows calibration progress and the diagnostics slot', () => {
+  it('shows calibration progress while calibrating', () => {
     const snapshot: HootSnapshot = { ...base, calibration: { ...base.calibration, active: true, progress: 0.4 } };
     const html = renderToStaticMarkup(
-      createElement(TuningSheet, { open: true, onClose: noop, snapshot, actions, diagnosticsNode: createElement('p', null, 'diag') }),
+      createElement(TuningSheet, { open: true, onClose: noop, snapshot, actions }),
     );
     expect(html).toContain('Stay quiet for 3 seconds');
     expect(html).toContain('aria-valuenow="40"');
-    expect(html).toContain('<summary>Diagnostics</summary>');
+    expect(html).not.toContain('Diagnostics');
   });
 
   it('describes sensitivity in plain words', () => {
@@ -71,38 +121,41 @@ describe('TuningSheet', () => {
 });
 
 describe('TeachSoundDialog', () => {
-  it('shows the label field and record action', () => {
+  it('shows the label field, icon picker, and record action for up to 8 sounds', () => {
     const html = renderToStaticMarkup(createElement(TeachSoundDialog, { open: true, onClose: noop, snapshot: base, actions }));
     expect(html).toContain('What is this sound?');
     expect(html).toContain('placeholder="My doorbell"');
-    expect(html).toContain('Hoot listens for 2 seconds.');
+    expect(html).toContain('HuliHoot listens for 2 seconds.');
     expect(html).toContain('Record');
-    expect(html).not.toContain('Remove this sound');
+    expect(html).toContain('Pick an icon');
     expectCleanCopy(html);
   });
 
-  it('offers removal when a sound is taught', () => {
+  it('lists taught sounds with remove actions', () => {
+    const fp = {
+      id: 'fp',
+      label: 'Kettle',
+      createdAtMs: 0,
+      vector: [],
+      peakSnrDb: 20,
+      activeFrameCount: 10,
+      quality: 'good' as const,
+      qualityMessage: 'ok',
+    };
     const snapshot: HootSnapshot = {
       ...base,
-      customFingerprint: {
-        id: 'fp',
-        label: 'Kettle',
-        createdAtMs: 0,
-        vector: [],
-        peakSnrDb: 20,
-        activeFrameCount: 10,
-        quality: 'good',
-        qualityMessage: 'ok',
-      },
+      customFingerprints: [fp],
+      customFingerprint: fp,
     };
     const html = renderToStaticMarkup(createElement(TeachSoundDialog, { open: true, onClose: noop, snapshot, actions }));
-    expect(html).toContain('Remove this sound');
+    expect(html).toContain('Your sounds (1/8)');
     expect(html).toContain('Kettle');
+    expect(html).toContain('Remove');
   });
 });
 
 describe('AccountPrivacySheet', () => {
-  it('hides the form when sync is not set up', () => {
+  it('hides the form when sync is not set up and links to legal tabs', () => {
     const html = renderToStaticMarkup(
       createElement(AccountPrivacySheet, { open: true, onClose: noop, snapshot: withAccount({ configured: false }), actions }),
     );
@@ -110,8 +163,22 @@ describe('AccountPrivacySheet', () => {
     expect(html).toContain('Sync is not set up');
     expect(html).not.toContain('type="password"');
     expect(html).toContain('Download my data');
+    expect(html).toContain('Data Privacy');
     expect(html).toContain('carbon monoxide');
     expectCleanCopy(html);
+  });
+
+  it('renders account.noticeMessage neutrally instead of as an error', () => {
+    const html = renderToStaticMarkup(
+      createElement(AccountPrivacySheet, {
+        open: true,
+        onClose: noop,
+        snapshot: withAccount({ configured: true, status: 'guest', noticeMessage: 'Check your inbox to confirm your email.' }),
+        actions,
+      }),
+    );
+    expect(html).toContain('Check your inbox to confirm your email.');
+    expect(html).toContain('hoot-callout-notice');
   });
 
   it('shows a labelled sign in form for guests', () => {
@@ -130,7 +197,7 @@ describe('AccountPrivacySheet', () => {
     expect(html).not.toContain('Delete account');
   });
 
-  it('shows sync controls when signed in', () => {
+  it('shows sync controls and policy consent when signed in', () => {
     const html = renderToStaticMarkup(
       createElement(AccountPrivacySheet, {
         open: true,
@@ -141,6 +208,7 @@ describe('AccountPrivacySheet', () => {
     );
     expect(html).toContain('a@b.co');
     expect(html).toContain('Sync alert history (never audio)');
+    expect(html).toContain('Privacy Policy');
     expect(html).toContain('Sign out');
     expect(html).toContain('Delete account');
   });
@@ -149,5 +217,118 @@ describe('AccountPrivacySheet', () => {
     const account = { ...base.account, cloudSyncConsent: true };
     expect(describeSync({ ...account, syncStatus: 'offline' })).toContain('offline');
     expect(describeSync({ ...account, cloudSyncConsent: false })).toContain('Off');
+  });
+});
+
+describe('LegalSheet', () => {
+  it('renders Terms, Privacy, and Safety & Licenses tabs', () => {
+    const termsHtml = renderToStaticMarkup(
+      createElement(LegalSheet, { open: true, onClose: noop, initialTab: 'terms' }),
+    );
+    expect(termsHtml).toContain('Terms &amp; Conditions');
+    expect(termsHtml).toContain('What HuliHoot is');
+
+    const privacyHtml = renderToStaticMarkup(
+      createElement(LegalSheet, { open: true, onClose: noop, initialTab: 'privacy' }),
+    );
+    expect(privacyHtml).toContain('Core zero-audio guarantee');
+    expect(privacyHtml).toContain('Data handling summary');
+
+    const safetyHtml = renderToStaticMarkup(
+      createElement(LegalSheet, { open: true, onClose: noop, initialTab: 'safety' }),
+    );
+    expect(safetyHtml).toContain('Safety checklist');
+    expect(safetyHtml).toContain('Open-source licenses');
+  });
+});
+
+describe('PairDeviceSheet', () => {
+  it('renders role controls, create/join pairing, and offline SVG QR when roomCode exists', () => {
+    const idleHtml = renderToStaticMarkup(
+      createElement(PairDeviceSheet, { open: true, onClose: noop, snapshot: base, actions }),
+    );
+    expect(idleHtml).toContain('Listen &amp; Alert');
+    expect(idleHtml).toContain('Listener Only');
+    expect(idleHtml).toContain('Receiver Only');
+    expect(idleHtml).toContain('Create code');
+    expect(idleHtml).toContain('Join code');
+
+    const pairedSnapshot: HootSnapshot = {
+      ...base,
+      relay: {
+        ...base.relay,
+        mode: 'room',
+        roomCode: 'HOOT42',
+        status: 'connected',
+        peers: [{ id: 'p1', name: 'Desk Laptop', role: 'receiver', listening: false, lastSeenMs: Date.now() }],
+      },
+    };
+    const pairedHtml = renderToStaticMarkup(
+      createElement(PairDeviceSheet, { open: true, onClose: noop, snapshot: pairedSnapshot, actions }),
+    );
+    expect(pairedHtml).toContain('HOOT42');
+    expect(pairedHtml).toContain('aria-label="Pairing QR code"');
+    expect(pairedHtml).toContain('<rect');
+    expect(pairedHtml).toContain('Desk Laptop');
+  });
+});
+
+describe('ListenInstrument multi-alert stack', () => {
+  it('stacks multiple active alerts with Clear all and remote device badge', () => {
+    const a1: AlertEvent = {
+      id: 'a1',
+      triggerId: 'knock',
+      label: 'Door knock',
+      timestampMs: Date.UTC(2026, 0, 1, 9, 30),
+      confidence: 0.9,
+      snrDb: 12,
+      latencyMs: 80,
+      matchedLabel: 'Knock',
+      explanation: 'Knocking heard',
+      remote: true,
+      sourceDeviceName: 'Hallway Phone',
+    };
+    const a2: AlertEvent = {
+      id: 'a2',
+      triggerId: 'doorbell',
+      label: 'Doorbell & chime',
+      timestampMs: Date.UTC(2026, 0, 1, 9, 29),
+      confidence: 0.88,
+      snrDb: 14,
+      latencyMs: 75,
+      matchedLabel: 'Doorbell',
+      explanation: 'Doorbell heard',
+    };
+    const html = renderToStaticMarkup(
+      createElement(ListenInstrument, {
+        snapshot: { ...base, status: 'listening', activeAlerts: [a1, a2], activeAlert: a1 },
+        actions,
+      }),
+    );
+    expect(html).toContain('2 active alerts');
+    expect(html).toContain('Clear all');
+    expect(html).toContain('From Hallway Phone');
+    expect(html).toContain('Door knock');
+    expect(html).toContain('Doorbell &amp; chime');
+  });
+});
+
+describe('ProfileBar & CategorySoundList', () => {
+  it('renders built-in profiles and 5 sound categories', () => {
+    const profHtml = renderToStaticMarkup(createElement(ProfileBar, { snapshot: base, actions }));
+    expect(profHtml).toContain('Everyday');
+    expect(profHtml).toContain('Gaming / Headphones');
+    expect(profHtml).toContain('Night / Sleep');
+    expect(profHtml).toContain('Deep Focus');
+
+    const catHtml = renderToStaticMarkup(
+      createElement(CategorySoundList, { snapshot: base, actions, onTeachSound: noop }),
+    );
+    expect(catHtml).toContain('Emergency &amp; Safety');
+    expect(catHtml).toContain('Alarms &amp; Appliances');
+    expect(catHtml).toContain('Doors &amp; Communication');
+    expect(catHtml).toContain('People &amp; Attention');
+    expect(catHtml).toContain('Home, Pets &amp; Street');
+    expect(catHtml).toContain('Your custom sounds');
   });
 });

@@ -23,7 +23,10 @@ import { createDefaultBaseline, DSP_BAND_COUNT } from '../audio/dspEngine';
 import { FALSE_ALARM_BUMP } from '../audio/fusionEngine';
 import type { ModelSelfTestCaseResult, ModelSelfTestSummary } from '../audio/selfTestRunner';
 import {
+  createDefaultEnabledTriggers,
+  createDefaultSensitivityOffsets,
   ENVIRONMENT_PRESETS,
+  getTriggerMeta,
   TRIGGER_META,
   type AlertEvent,
   type EnvironmentPresetId,
@@ -107,17 +110,34 @@ function formatDb(val: number): string {
 }
 
 function triggerIcon(id: TriggerId) {
+  if (id.startsWith('custom')) {
+    return <Sparkles className="h-4 w-4" aria-hidden="true" />;
+  }
   switch (id) {
     case 'knock':
+    case 'door_slam':
       return <Volume2 className="h-4 w-4" aria-hidden="true" />;
     case 'doorbell':
+    case 'phone_ring':
       return <Bell className="h-4 w-4" aria-hidden="true" />;
-    case 'alarm':
+    case 'smoke_fire':
+    case 'ambulance':
+    case 'police':
+    case 'fire_truck':
+    case 'siren':
+    case 'car_alarm':
+    case 'alarm_beep':
+    case 'microwave':
+    case 'alarm_clock':
+    case 'buzzer':
       return <AlertTriangle className="h-4 w-4" aria-hidden="true" />;
-    case 'attention':
+    case 'clap_snap':
+    case 'shout':
+    case 'whistle':
+    case 'baby_cry':
       return <Hand className="h-4 w-4" aria-hidden="true" />;
-    case 'custom':
-      return <Sparkles className="h-4 w-4" aria-hidden="true" />;
+    default:
+      return <Volume2 className="h-4 w-4" aria-hidden="true" />;
   }
 }
 
@@ -131,21 +151,13 @@ const FALLBACK_MONITOR_STATE: SoundMonitorState = {
   micDeviceLabel: '',
   micError: null,
   presetId: 'quiet',
-  enabledTriggers: {
-    knock: true,
-    doorbell: true,
-    alarm: true,
-    attention: false,
-    custom: true,
-  },
-  sensitivityOffsets: {
-    knock: 0,
-    doorbell: 0,
-    alarm: 0,
-    attention: 0,
-    custom: 0,
-  },
+  enabledTriggers: createDefaultEnabledTriggers(),
+  sensitivityOffsets: createDefaultSensitivityOffsets(),
+  addedLibrarySounds: [],
+  ignoredYamnetClasses: [],
+  cooldownMs: 3000,
   baseline: createDefaultBaseline(-65),
+  customFingerprints: [],
   customFingerprint: null,
   calibration: {
     active: false,
@@ -438,11 +450,11 @@ export function ModelBench() {
 
   return (
     <div
-      className="min-h-screen bg-[#F7F6F2] text-[#171717]"
+      className="min-h-screen overflow-x-hidden bg-[#F7F6F2] text-[#171717]"
       style={
         activeAlert
           ? {
-              boxShadow: `inset 0 0 0 8px ${TRIGGER_META[activeAlert.triggerId].accentHex}`,
+              boxShadow: `inset 0 0 0 8px ${getTriggerMeta(activeAlert.triggerId).accentHex}`,
             }
           : undefined
       }
@@ -516,12 +528,12 @@ export function ModelBench() {
             <div
               data-testid="active-alert-banner"
               className="hoot-edge-glow flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 bg-white px-4 py-3 shadow-sm"
-              style={{ borderColor: TRIGGER_META[activeAlert.triggerId].accentHex }}
+              style={{ borderColor: getTriggerMeta(activeAlert.triggerId).accentHex }}
             >
               <div className="flex items-center gap-3">
                 <div
                   className="flex h-10 w-10 items-center justify-center rounded-lg text-white"
-                  style={{ backgroundColor: TRIGGER_META[activeAlert.triggerId].accentHex }}
+                  style={{ backgroundColor: getTriggerMeta(activeAlert.triggerId).accentHex }}
                 >
                   {triggerIcon(activeAlert.triggerId)}
                 </div>
@@ -673,7 +685,7 @@ export function ModelBench() {
                 className="inline-flex items-center gap-2 rounded-lg bg-[#171717] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2E2E2E] disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                {selfTestRunning ? 'Running YAMNet WASM…' : 'Run 8-Case Real YAMNet Self-Test'}
+                {selfTestRunning ? 'Running YAMNet WASM…' : 'Run Real YAMNet Self-Test'}
               </button>
 
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#D6D3CB] bg-[#F7F6F2] px-3 py-2 text-xs font-semibold text-[#171717] hover:bg-[#ECEAE3]">
@@ -778,7 +790,7 @@ export function ModelBench() {
                         <td className="py-2.5 pr-3 font-mono font-semibold">
                           {row.detectedTriggerId ? (
                             <span
-                              style={{ color: TRIGGER_META[row.detectedTriggerId].accentHex }}
+                              style={{ color: getTriggerMeta(row.detectedTriggerId).accentHex }}
                             >
                               {row.detectedTriggerId} ({row.matchedLabel})
                             </span>
@@ -813,7 +825,7 @@ export function ModelBench() {
         {/* Section B: Live Microphone Diagnostics (Left: Telemetry & YAMNet, Right: Calibration, Triggers & Log) */}
         <div className="grid gap-5 lg:grid-cols-12">
           {/* Left Column: Live DSP + Raw Top-5 YAMNet */}
-          <section className="space-y-4 lg:col-span-7">
+          <section className="min-w-0 space-y-4 lg:col-span-7">
             <div className="rounded-xl border border-[#E2DFD7] bg-white p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold">Live Acoustic Signal vs. Room Floor</h2>
@@ -888,7 +900,7 @@ export function ModelBench() {
                       : 'Calibrate 3s Room Floor'}
                   </button>
                   <p className="text-[11px] text-[#57534E]">
-                    Stay quiet for 3s so Hoot learns your room&apos;s AC, fan, or hum per band.
+                    Stay quiet for 3s so HuliHoot learns your room&apos;s AC, fan, or hum per band.
                   </p>
                 </div>
 
@@ -966,7 +978,7 @@ export function ModelBench() {
           </section>
 
           {/* Right Column: Curated Triggers + Evidence Log */}
-          <section className="space-y-4 lg:col-span-5">
+          <section className="min-w-0 space-y-4 lg:col-span-5">
             <div className="rounded-xl border border-[#E2DFD7] bg-white p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold">Curated Triggers & Live Gates</h2>

@@ -59,7 +59,7 @@ export function HootWordmark({ size = 24, className }: HootWordmarkProps) {
     <span className={className} style={{ display: 'inline-flex', alignItems: 'center', gap: size * 0.35 }}>
       <HootLogo size={size} />
       <span style={{ fontSize: size * 0.75, fontWeight: 600, letterSpacing: '-0.01em', lineHeight: 1 }}>
-        Hoot
+        HuliHoot
       </span>
     </span>
   );
