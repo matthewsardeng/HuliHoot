@@ -1,5 +1,6 @@
 import { createDefaultBaseline } from '../audio/dspEngine';
 import {
+  MAX_CUSTOM_FINGERPRINTS,
   MAX_THRESHOLD_OFFSET,
   MIN_THRESHOLD_OFFSET,
   SELF_MUTE_DURATION_MS,
@@ -8,7 +9,10 @@ import {
 import { MicStreamManager, type MicError, type MicStreamCallbacks } from '../audio/micStream';
 import type { ModelSelfTestCaseResult, ModelSelfTestSummary } from '../audio/selfTestRunner';
 import {
-  TRIGGER_META,
+  createDefaultEnabledTriggers,
+  createDefaultSensitivityOffsets,
+  migrateLegacyOffsetMap,
+  migrateLegacyTriggerMap,
   type AlertEvent,
   type CustomFingerprint,
   type DspFrameMetrics,
@@ -20,6 +24,7 @@ import {
 } from '../audio/types';
 import type { YamnetInitInfo } from '../audio/yamnetRunner';
 import {
+  DEFAULT_TRIGGER_COOLDOWN_MS,
   SENSITIVITY_STEP,
   type CalibrationState,
   type MonitorStatus,
@@ -51,9 +56,14 @@ export interface SoundMonitorState {
   micDeviceLabel: string;
   micError: MicError | null;
   presetId: EnvironmentPresetId;
-  enabledTriggers: Record<TriggerId, boolean>;
+  enabledTriggers: Record<string, boolean>;
   sensitivityOffsets: SensitivityOffsets;
+  addedLibrarySounds: string[];
+  ignoredYamnetClasses: string[];
+  cooldownMs: number;
   baseline: RoomBaseline;
+  customFingerprints: CustomFingerprint[];
+  /** Legacy compatibility alias for customFingerprints[0] ?? null */
   customFingerprint: CustomFingerprint | null;
   calibration: CalibrationState;
   teach: TeachState;
@@ -68,10 +78,14 @@ export interface SoundMonitorOptions {
   micFactory?: (callbacks: MicStreamCallbacks) => MicController;
   yamnetFactory?: () => YamnetLike;
   initialPresetId?: EnvironmentPresetId;
-  initialEnabledTriggers?: Partial<Record<TriggerId, boolean>>;
-  initialSensitivityOffsets?: Partial<Record<TriggerId, number>>;
+  initialEnabledTriggers?: Partial<Record<string, boolean>>;
+  initialSensitivityOffsets?: Partial<Record<string, number>>;
+  initialAddedLibrarySounds?: string[];
+  initialIgnoredYamnetClasses?: string[];
+  initialCooldownMs?: number;
   initialBaseline?: RoomBaseline;
   initialCustomFingerprint?: CustomFingerprint | null;
+  initialCustomFingerprints?: CustomFingerprint[];
   telemetryThrottleMs?: number;
   workerInitTimeoutMs?: number;
 }
@@ -87,27 +101,42 @@ function clampSensitivity(value: number): number {
 }
 
 function createInitialTriggers(
-  overrides?: Partial<Record<TriggerId, boolean>>,
-): Record<TriggerId, boolean> {
-  return {
-    knock: overrides?.knock ?? TRIGGER_META.knock.defaultEnabled,
-    doorbell: overrides?.doorbell ?? TRIGGER_META.doorbell.defaultEnabled,
-    alarm: overrides?.alarm ?? TRIGGER_META.alarm.defaultEnabled,
-    attention: overrides?.attention ?? TRIGGER_META.attention.defaultEnabled,
-    custom: overrides?.custom ?? TRIGGER_META.custom.defaultEnabled,
-  };
+  overrides?: Partial<Record<string, boolean>>,
+): Record<string, boolean> {
+  if (!overrides) return createDefaultEnabledTriggers();
+  const clean: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(overrides)) {
+    if (typeof v === 'boolean') clean[k] = v;
+  }
+  return migrateLegacyTriggerMap(clean);
 }
 
 function createInitialOffsets(
-  overrides?: Partial<Record<TriggerId, number>>,
+  overrides?: Partial<Record<string, number>>,
 ): SensitivityOffsets {
-  return {
-    knock: clampSensitivity(overrides?.knock ?? 0),
-    doorbell: clampSensitivity(overrides?.doorbell ?? 0),
-    alarm: clampSensitivity(overrides?.alarm ?? 0),
-    attention: clampSensitivity(overrides?.attention ?? 0),
-    custom: clampSensitivity(overrides?.custom ?? 0),
-  };
+  if (!overrides) return createDefaultSensitivityOffsets();
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(overrides)) {
+    if (typeof v === 'number' && Number.isFinite(v)) clean[k] = v;
+  }
+  const migrated = migrateLegacyOffsetMap(clean);
+  const clamped: SensitivityOffsets = {};
+  for (const [k, v] of Object.entries(migrated)) {
+    clamped[k] = clampSensitivity(v);
+  }
+  return clamped;
+}
+
+function upsertFingerprint(
+  list: readonly CustomFingerprint[],
+  fp: CustomFingerprint,
+): CustomFingerprint[] {
+  const filtered = list.filter((item) => item.id !== fp.id);
+  const next = [...filtered, fp];
+  if (next.length > MAX_CUSTOM_FINGERPRINTS) {
+    return next.slice(next.length - MAX_CUSTOM_FINGERPRINTS);
+  }
+  return next;
 }
 
 function toTransferableFloat32(samples: Float32Array): Float32Array {
@@ -132,7 +161,7 @@ function createUniqueId(prefix: string, seq: number): string {
 
 /**
  * Deep acoustic facade coordinating MicStreamManager, off-thread audioWorker
- * (with automatic main-thread fallback), room calibration, 2s custom teach,
+ * (with automatic main-thread fallback), room calibration, multi-custom 2s teach,
  * and throttled telemetry/alert subscriptions.
  */
 export class SoundMonitor {
@@ -174,6 +203,13 @@ export class SoundMonitor {
     this.workerInitTimeoutMs = options.workerInitTimeoutMs ?? 15_000;
 
     const baseline = options.initialBaseline ?? createDefaultBaseline(-65);
+    const initialFingerprints: CustomFingerprint[] =
+      options.initialCustomFingerprints && options.initialCustomFingerprints.length > 0
+        ? options.initialCustomFingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS)
+        : options.initialCustomFingerprint
+          ? [options.initialCustomFingerprint]
+          : [];
+
     this.state = {
       status: 'idle',
       modelState: 'idle',
@@ -186,8 +222,15 @@ export class SoundMonitor {
       presetId: options.initialPresetId ?? 'quiet',
       enabledTriggers: createInitialTriggers(options.initialEnabledTriggers),
       sensitivityOffsets: createInitialOffsets(options.initialSensitivityOffsets),
+      addedLibrarySounds: Array.from(new Set(options.initialAddedLibrarySounds ?? [])),
+      ignoredYamnetClasses: Array.from(new Set(options.initialIgnoredYamnetClasses ?? [])),
+      cooldownMs:
+        typeof options.initialCooldownMs === 'number' && options.initialCooldownMs >= 0
+          ? options.initialCooldownMs
+          : DEFAULT_TRIGGER_COOLDOWN_MS,
       baseline,
-      customFingerprint: options.initialCustomFingerprint ?? null,
+      customFingerprints: initialFingerprints,
+      customFingerprint: initialFingerprints[0] ?? null,
       calibration: {
         active: false,
         progress: 0,
@@ -198,7 +241,7 @@ export class SoundMonitor {
         active: false,
         progress: 0,
         label: '',
-        lastResult: options.initialCustomFingerprint ?? null,
+        lastResult: initialFingerprints[initialFingerprints.length - 1] ?? null,
       },
       liveDsp: null,
       liveYamnet: null,
@@ -308,6 +351,9 @@ export class SoundMonitor {
       presetId: this.state.presetId,
       enabledTriggers: { ...this.state.enabledTriggers },
       thresholdOffsets: { ...this.state.sensitivityOffsets },
+      addedLibrarySounds: [...this.state.addedLibrarySounds],
+      ignoredYamnetClasses: [...this.state.ignoredYamnetClasses],
+      cooldownMs: this.state.cooldownMs,
     };
   }
 
@@ -422,6 +468,7 @@ export class SoundMonitor {
           config: this.getCurrentFusionConfig(),
           baseline: this.state.baseline,
           customFingerprint: this.state.customFingerprint,
+          customFingerprints: this.state.customFingerprints,
         } satisfies WorkerInboundMessage);
       });
       return info;
@@ -438,7 +485,7 @@ export class SoundMonitor {
       yamnet: this.options.yamnetFactory?.(),
       initialConfig: this.getCurrentFusionConfig(),
       initialBaseline: this.state.baseline,
-      initialCustomFingerprint: this.state.customFingerprint,
+      initialCustomFingerprints: this.state.customFingerprints,
     });
     this.fallbackCore = core;
     try {
@@ -580,7 +627,11 @@ export class SoundMonitor {
     return promise;
   }
 
-  async startTeachSound(label: string, durationMs = 2000): Promise<CustomFingerprint | null> {
+  async startTeachSound(
+    label: string,
+    durationMs = 2000,
+    icon?: string,
+  ): Promise<CustomFingerprint | null> {
     if (this.disposed) return null;
     if (this.pendingTeach) {
       return this.pendingTeach.promise;
@@ -618,41 +669,125 @@ export class SoundMonitor {
       status: 'teaching',
       teach: { active: true, progress: 0, label: cleanLabel, lastResult: this.state.teach.lastResult },
     });
-    this.sendEngineMessage({ type: 'startTeach', label: cleanLabel, durationMs });
+    this.sendEngineMessage({ type: 'startTeach', label: cleanLabel, durationMs, icon });
     return promise;
   }
 
   clearCustomSound(): void {
     this.sendEngineMessage({ type: 'clearCustomSound' });
     this.patchImmediate({
+      customFingerprints: [],
       customFingerprint: null,
       teach: { active: false, progress: 0, label: '', lastResult: null },
     });
   }
 
+  removeCustomSound(id: string): void {
+    const nextList = this.state.customFingerprints.filter((fp) => fp.id !== id);
+    this.sendEngineMessage({ type: 'removeCustomSound', id });
+    this.patchImmediate({
+      customFingerprints: nextList,
+      customFingerprint: nextList[0] ?? null,
+    });
+  }
+
+  renameCustomSound(id: string, label: string, icon?: string): CustomFingerprint[] {
+    const trimmed = label.trim() || 'Custom Sound';
+    const nextList = this.state.customFingerprints.map((fp) =>
+      fp.id === id ? { ...fp, label: trimmed, ...(icon !== undefined ? { icon } : {}) } : fp,
+    );
+    this.sendEngineMessage({ type: 'setCustomFingerprints', fingerprints: nextList });
+    this.patchImmediate({
+      customFingerprints: nextList,
+      customFingerprint: nextList[0] ?? null,
+    });
+    return nextList;
+  }
+
+  setCustomSoundEnabled(id: string, enabled: boolean): CustomFingerprint[] {
+    const nextList = this.state.customFingerprints.map((fp) =>
+      fp.id === id ? { ...fp, enabled } : fp,
+    );
+    this.sendEngineMessage({ type: 'setCustomFingerprints', fingerprints: nextList });
+    this.setTriggerEnabled(`custom:${id}`, enabled);
+    this.patchImmediate({
+      customFingerprints: nextList,
+      customFingerprint: nextList[0] ?? null,
+    });
+    return nextList;
+  }
+
+  setCustomFingerprints(fingerprints: CustomFingerprint[]): void {
+    const capped = fingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS);
+    this.sendEngineMessage({ type: 'setCustomFingerprints', fingerprints: capped });
+    this.patchImmediate({
+      customFingerprints: capped,
+      customFingerprint: capped[0] ?? null,
+      teach: {
+        ...this.state.teach,
+        lastResult: capped[capped.length - 1] ?? null,
+      },
+    });
+  }
+
+  setAddedLibrarySounds(ids: string[]): void {
+    const unique = Array.from(new Set(ids));
+    this.sendEngineMessage({ type: 'setAddedLibrarySounds', ids: unique });
+    this.patchImmediate({ addedLibrarySounds: unique });
+  }
+
+  setIgnoredYamnetClasses(classes: string[]): void {
+    const unique = Array.from(new Set(classes));
+    this.sendEngineMessage({ type: 'setIgnoredYamnetClasses', classes: unique });
+    this.patchImmediate({ ignoredYamnetClasses: unique });
+  }
+
+  setCooldownMs(cooldownMs: number): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs < 0) return;
+    this.sendEngineMessage({ type: 'setCooldownMs', cooldownMs });
+    this.patchImmediate({ cooldownMs });
+  }
+
   loadPersistedConfig(params: {
     presetId?: EnvironmentPresetId;
-    enabledTriggers?: Partial<Record<TriggerId, boolean>>;
-    sensitivityOffsets?: Partial<Record<TriggerId, number>>;
+    enabledTriggers?: Partial<Record<string, boolean>>;
+    sensitivityOffsets?: Partial<Record<string, number>>;
+    addedLibrarySounds?: string[];
+    ignoredYamnetClasses?: string[];
+    cooldownMs?: number;
     baseline?: RoomBaseline;
     customFingerprint?: CustomFingerprint | null;
+    customFingerprints?: CustomFingerprint[];
   }): void {
     if (params.presetId) {
       this.setPreset(params.presetId);
     }
     if (params.enabledTriggers) {
-      for (const [id, enabled] of Object.entries(params.enabledTriggers)) {
-        if (typeof enabled === 'boolean') {
-          this.setTriggerEnabled(id as TriggerId, enabled);
-        }
+      const migrated = createInitialTriggers(params.enabledTriggers);
+      for (const [id, enabled] of Object.entries(migrated)) {
+        this.sendEngineMessage({ type: 'setTriggerEnabled', triggerId: id, enabled });
       }
+      this.patchImmediate({
+        enabledTriggers: { ...this.state.enabledTriggers, ...migrated },
+      });
     }
     if (params.sensitivityOffsets) {
-      for (const [id, offset] of Object.entries(params.sensitivityOffsets)) {
-        if (typeof offset === 'number') {
-          this.setSensitivityOffset(id as TriggerId, offset);
-        }
+      const migrated = createInitialOffsets(params.sensitivityOffsets);
+      for (const [id, offset] of Object.entries(migrated)) {
+        this.sendEngineMessage({ type: 'setSensitivityOffset', triggerId: id, offset });
       }
+      this.patchImmediate({
+        sensitivityOffsets: { ...this.state.sensitivityOffsets, ...migrated },
+      });
+    }
+    if (params.addedLibrarySounds !== undefined) {
+      this.setAddedLibrarySounds(params.addedLibrarySounds);
+    }
+    if (params.ignoredYamnetClasses !== undefined) {
+      this.setIgnoredYamnetClasses(params.ignoredYamnetClasses);
+    }
+    if (typeof params.cooldownMs === 'number') {
+      this.setCooldownMs(params.cooldownMs);
     }
     if (params.baseline) {
       this.sendEngineMessage({ type: 'setBaseline', baseline: params.baseline });
@@ -666,15 +801,10 @@ export class SoundMonitor {
         },
       });
     }
-    if (params.customFingerprint !== undefined) {
-      this.sendEngineMessage({ type: 'setCustomFingerprint', fingerprint: params.customFingerprint });
-      this.patchImmediate({
-        customFingerprint: params.customFingerprint,
-        teach: {
-          ...this.state.teach,
-          lastResult: params.customFingerprint,
-        },
-      });
+    if (params.customFingerprints !== undefined) {
+      this.setCustomFingerprints(params.customFingerprints);
+    } else if (params.customFingerprint !== undefined) {
+      this.setCustomFingerprints(params.customFingerprint ? [params.customFingerprint] : []);
     }
   }
 
@@ -723,7 +853,7 @@ export class SoundMonitor {
       return;
     }
     this.patchImmediate({
-      sensitivityOffsets: createInitialOffsets(),
+      sensitivityOffsets: createDefaultSensitivityOffsets(),
     });
   }
 
@@ -841,7 +971,7 @@ export class SoundMonitor {
         core.cancelCalibration();
         break;
       case 'startTeach':
-        core.startTeach(msg.label, msg.durationMs);
+        core.startTeach(msg.label, msg.durationMs, msg.icon);
         break;
       case 'cancelTeach':
         core.cancelTeach();
@@ -849,8 +979,23 @@ export class SoundMonitor {
       case 'clearCustomSound':
         core.clearCustomSound();
         break;
+      case 'removeCustomSound':
+        core.removeCustomSound(msg.id);
+        break;
       case 'setCustomFingerprint':
         core.setCustomFingerprint(msg.fingerprint);
+        break;
+      case 'setCustomFingerprints':
+        core.setCustomFingerprints(msg.fingerprints);
+        break;
+      case 'setAddedLibrarySounds':
+        core.setAddedLibrarySounds(msg.ids);
+        break;
+      case 'setIgnoredYamnetClasses':
+        core.setIgnoredYamnetClasses(msg.classes);
+        break;
+      case 'setCooldownMs':
+        core.setCooldownMs(msg.cooldownMs);
         break;
       case 'setBaseline':
         core.setBaseline(msg.baseline);
@@ -1017,11 +1162,23 @@ export class SoundMonitor {
           ? createUniqueId('fp', ++this.emittedIdSeq)
           : fp.id,
       createdAtMs: normalizeEpochMs(fp.createdAtMs),
+      enabled: fp.enabled ?? true,
     };
+
+    const nextFingerprints =
+      normalizedFp.quality === 'good'
+        ? upsertFingerprint(this.state.customFingerprints, normalizedFp)
+        : this.state.customFingerprints;
+
+    if (normalizedFp.quality === 'good') {
+      // Keep worker/fallback synced with normalized ID
+      this.sendEngineMessage({ type: 'setCustomFingerprints', fingerprints: nextFingerprints });
+    }
 
     this.patchImmediate({
       status: this.mic?.isArmed() ? 'listening' : 'idle',
-      customFingerprint: normalizedFp.quality === 'good' ? normalizedFp : this.state.customFingerprint,
+      customFingerprints: nextFingerprints,
+      customFingerprint: nextFingerprints[0] ?? null,
       teach: {
         active: false,
         progress: 1,

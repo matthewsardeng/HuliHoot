@@ -12,30 +12,11 @@ function getWindowSearch(): string {
   return typeof window !== 'undefined' ? window.location.search : '';
 }
 
-function DiagnosticsGate() {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    const details = hostRef.current?.closest('details');
-    if (!details) return;
-
-    const syncOpen = () => {
-      setOpen(details.open);
-    };
-
-    syncOpen();
-    details.addEventListener('toggle', syncOpen);
-    return () => {
-      details.removeEventListener('toggle', syncOpen);
-    };
-  }, []);
-
-  return <div ref={hostRef}>{open ? <ModelBench /> : null}</div>;
-}
-
 export function App() {
-  const mockMode = isMockSearch(getWindowSearch());
+  const search = getWindowSearch();
+  const benchMode = new URLSearchParams(search).get('bench') === '1';
+  const mockMode = isMockSearch(search);
+
   const lifecycleRef = useRef<ControllerLifecycleGuard | null>(null);
   if (lifecycleRef.current === null) {
     lifecycleRef.current = new ControllerLifecycleGuard();
@@ -48,6 +29,7 @@ export function App() {
   controllerRef.current = controller;
 
   useEffect(() => {
+    if (benchMode) return;
     const guard = lifecycleRef.current!;
     const { controller: active, recreated } = guard.ensureActive(controllerRef.current, () =>
       createAppController(mockMode ? '?mock=1' : ''),
@@ -60,9 +42,13 @@ export function App() {
     return () => {
       guard.dispose(active);
     };
-  }, [mockMode]);
+  }, [mockMode, benchMode]);
 
-  return <HootShell controller={controller} diagnosticsNode={<DiagnosticsGate />} />;
+  if (benchMode) {
+    return <ModelBench />;
+  }
+
+  return <HootShell controller={controller} />;
 }
 
 export default App;

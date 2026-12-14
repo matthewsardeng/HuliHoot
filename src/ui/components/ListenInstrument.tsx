@@ -1,20 +1,66 @@
-import { Mic, MicOff, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
-import type { HootActions, HootSnapshot } from '../../contracts';
-import { STATUS_COPY, TRIGGER_COPY, formatTime, triggerLabel } from '../copy';
+import {
+  isEmergencyTrigger,
+  type AlertEvent,
+  type HootActions,
+  type HootController,
+  type HootSnapshot,
+} from '../../contracts';
+import { STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
+import { HootIcon } from '../icons/HootIcon';
+import { useHootTelemetry } from '../useHoot';
+import { LiveHearingPill } from './LiveHearingPill';
+import { SnoozeControl } from './SnoozeControl';
 
 interface ListenInstrumentProps {
   snapshot: HootSnapshot;
   actions: HootActions;
+  controller?: HootController;
 }
 
-export function ListenInstrument({ snapshot, actions }: ListenInstrumentProps) {
+function LiveMeter({
+  controller,
+  fallbackLevel,
+  isOn,
+}: {
+  controller?: HootController;
+  fallbackLevel: number;
+  isOn: boolean;
+}) {
+  if (controller) {
+    return <LiveMeterConnected controller={controller} isOn={isOn} />;
+  }
+  const level = isOn ? Math.min(1, Math.max(0, fallbackLevel)) : 0;
+  return (
+    <div aria-hidden="true" className="hoot-meter">
+      <div className="hoot-meter-fill" style={{ transform: `scaleX(${level})` }} />
+    </div>
+  );
+}
+
+function LiveMeterConnected({ controller, isOn }: { controller: HootController; isOn: boolean }) {
+  const telemetry = useHootTelemetry(controller);
+  const level = isOn ? Math.min(1, Math.max(0, telemetry.levelNormalized)) : 0;
+  return (
+    <div aria-hidden="true" className="hoot-meter">
+      <div className="hoot-meter-fill" style={{ transform: `scaleX(${level})` }} />
+    </div>
+  );
+}
+
+export function ListenInstrument({ snapshot, actions, controller }: ListenInstrumentProps) {
   const [pending, setPending] = useState(false);
-  const { status, micError, activeAlert, telemetry } = snapshot;
+  const { status, micError, activeAlerts, activeAlert, telemetry, snooze, showLiveHearingPill } = snapshot;
   const isOn = status !== 'idle' && status !== 'error';
   const busy = pending || status === 'starting';
   const copy = STATUS_COPY[status];
-  const level = isOn ? Math.min(1, Math.max(0, telemetry.levelNormalized)) : 0;
+
+  const stackedAlerts: AlertEvent[] =
+    activeAlerts && activeAlerts.length > 0
+      ? activeAlerts.slice(0, 5)
+      : activeAlert
+        ? [activeAlert]
+        : [];
 
   const toggle = async () => {
     if (isOn) {
@@ -31,7 +77,7 @@ export function ListenInstrument({ snapshot, actions }: ListenInstrumentProps) {
 
   return (
     <section className="hoot-panel" aria-labelledby="hoot-listen-title">
-      <div className="hoot-panel-body flex flex-col gap-4">
+      <div className="hoot-panel-body flex flex-col gap-3">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <h2 id="hoot-listen-title" className="m-0 text-[length:var(--text-2xl)] font-semibold leading-tight">
@@ -41,27 +87,41 @@ export function ListenInstrument({ snapshot, actions }: ListenInstrumentProps) {
           </div>
         </div>
 
-        <div aria-hidden="true" className="hoot-meter">
-          <div className="hoot-meter-fill" style={{ transform: `scaleX(${level})` }} />
-        </div>
+        <LiveMeter controller={controller} fallbackLevel={telemetry.levelNormalized} isOn={isOn} />
+
+        {showLiveHearingPill && isOn ? (
+          <LiveHearingPill
+            controller={controller}
+            telemetry={telemetry}
+            isListening={isOn}
+            actions={actions}
+          />
+        ) : null}
 
         <button
           type="button"
           className={`hoot-btn hoot-btn-block ${isOn ? '' : 'hoot-btn-primary'}`}
-          style={{ minHeight: 56, fontSize: 'var(--text-base)' }}
+          style={{ minHeight: 54, fontSize: 'var(--text-base)' }}
           onClick={toggle}
           disabled={busy}
           aria-pressed={isOn}
         >
-          {isOn ? <MicOff size={20} aria-hidden="true" /> : <Mic size={20} aria-hidden="true" />}
+          <HootIcon
+            name={isOn ? 'micOff' : 'mic'}
+            size={20}
+            jiggle
+            style={{ color: isOn ? 'var(--hoot-accent)' : 'currentColor' }}
+          />
           {busy ? 'Starting' : isOn ? 'Stop listening' : 'Start listening'}
         </button>
+
+        {isOn || snooze.untilMs ? <SnoozeControl snooze={snooze} actions={actions} /> : null}
       </div>
 
       {micError ? (
         <div role="alert" className="hoot-fade-in mt-3 rounded-[var(--radius-inner)] border border-[var(--accent-alarm)] p-3">
           <p className="m-0 flex items-center gap-2 font-semibold">
-            <TriangleAlert size={18} aria-hidden="true" style={{ color: 'var(--accent-alarm)' }} />
+            <HootIcon name="alertTriangle" size={18} style={{ color: 'var(--accent-alarm)' }} />
             {micError.message}
           </p>
           <p className="hoot-muted hoot-small m-0 mt-1">{micError.recoveryHint}</p>
@@ -71,42 +131,101 @@ export function ListenInstrument({ snapshot, actions }: ListenInstrumentProps) {
         </div>
       ) : null}
 
-      {activeAlert ? <ActiveAlertCard snapshot={snapshot} actions={actions} /> : null}
+      {stackedAlerts.length > 0 ? (
+        <div className="hoot-alert-stack" aria-label="Active alerts">
+          {stackedAlerts.length >= 2 ? (
+            <div className="hoot-alert-stack-head">
+              <span className="hoot-small font-semibold tabular-nums">
+                {stackedAlerts.length} active alerts
+              </span>
+              <button
+                type="button"
+                className="hoot-btn hoot-btn-compact hoot-btn-quiet"
+                onClick={actions.dismissAllAlerts}
+              >
+                Clear all
+              </button>
+            </div>
+          ) : null}
+          {stackedAlerts.map((alert) => (
+            <ActiveAlertCard
+              key={alert.id}
+              alert={alert}
+              snapshot={snapshot}
+              actions={actions}
+            />
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
 
-function ActiveAlertCard({ snapshot, actions }: ListenInstrumentProps) {
-  const alert = snapshot.activeAlert;
-  if (!alert) return null;
-  const meta = TRIGGER_COPY[alert.triggerId];
-  const Icon = meta.icon;
-  const label = triggerLabel(alert.triggerId, alert.triggerId === 'custom' ? alert.label : null);
+function ActiveAlertCard({
+  alert,
+  snapshot,
+  actions,
+}: {
+  alert: AlertEvent;
+  snapshot: HootSnapshot;
+  actions: HootActions;
+}) {
+  const emergency = isEmergencyTrigger(alert.triggerId);
+  const iconName = getIconForTrigger(alert.triggerId, snapshot.customFingerprints);
+  const label = triggerLabel(
+    alert.triggerId,
+    alert.triggerId.startsWith('custom') ? alert.label : null,
+    snapshot.customFingerprints,
+  );
 
   return (
-    <div role="alert" className="hoot-alert-card hoot-fade-in mt-3" style={{ borderColor: meta.accentVar }}>
+    <div
+      role="alert"
+      className={`hoot-alert-card hoot-fade-in ${emergency ? 'hoot-alert-card-emergency' : ''}`}
+    >
       <div className="flex items-start gap-3 p-1">
-        <span className="hoot-glyph" style={{ color: meta.accentVar }}>
-          <Icon size={22} aria-hidden="true" />
+        <span className={`hoot-glyph ${emergency ? 'hoot-glyph-emergency' : ''}`}>
+          <HootIcon name={iconName} size={22} jiggle />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="m-0 text-[length:var(--text-xl)] font-semibold leading-tight">{label}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="m-0 text-[length:var(--text-xl)] font-semibold leading-tight">{label}</p>
+            {alert.remote ? (
+              <span className="hoot-badge">
+                <HootIcon name="wifi" size={13} />
+                From {alert.sourceDeviceName || 'Paired device'}
+              </span>
+            ) : null}
+          </div>
           <p className="hoot-muted m-0 mt-1">
-            Heard at <time dateTime={new Date(alert.timestampMs).toISOString()}>{formatTime(alert.timestampMs)}</time>
+            Heard at{' '}
+            <time dateTime={new Date(alert.timestampMs).toISOString()}>{formatTime(alert.timestampMs)}</time>
             {alert.simulated ? ' (test)' : ''}
           </p>
         </div>
       </div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" className="hoot-btn hoot-btn-primary flex-1" onClick={actions.dismissActiveAlert}>
+      <div className="hoot-alert-actions">
+        <button
+          type="button"
+          className="hoot-btn hoot-btn-primary"
+          onClick={() => actions.dismissAlert(alert.id)}
+        >
           Got it
         </button>
         {alert.markedFalseAlarm ? (
-          <button type="button" className="hoot-btn flex-1" onClick={() => actions.undoFalseAlarm(alert.id)}>
-            Undo false alarm
+          <button
+            type="button"
+            className="hoot-btn"
+            onClick={() => actions.undoFalseAlarm(alert.id)}
+          >
+            Undo
           </button>
         ) : (
-          <button type="button" className="hoot-btn flex-1" onClick={() => actions.markFalseAlarm(alert.id)}>
+          <button
+            type="button"
+            className="hoot-btn"
+            onClick={() => actions.markFalseAlarm(alert.id)}
+          >
             False alarm
           </button>
         )}

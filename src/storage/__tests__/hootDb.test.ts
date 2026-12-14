@@ -260,7 +260,8 @@ describe('HootDb local IndexedDB persistence', () => {
 
     expect(loaded.preferences.presetId).toBe('fan_ac');
     expect(loaded.preferences.outputMode).toBe('chime');
-    expect(loaded.preferences.enabledTriggers.attention).toBe(true);
+    expect(loaded.preferences.delivery.chimeEnabled).toBe(true);
+    expect(loaded.preferences.enabledTriggers.clap_snap).toBe(true);
     expect(loaded.preferences.sensitivityOffsets.knock).toBe(0.08);
     expect(loaded.preferences.sensitivityOffsets.doorbell).toBe(-0.04);
     expect(loaded.preferences.baseline.floorRmsDb).toBeCloseTo(-54.2, 2);
@@ -399,7 +400,7 @@ describe('HootDb local IndexedDB persistence', () => {
     const loaded = await db.loadAll();
     expect(loaded.preferences.sensitivityOffsets.knock).toBe(0.2);
     expect(loaded.preferences.sensitivityOffsets.doorbell).toBe(-0.2);
-    expect(loaded.preferences.sensitivityOffsets.alarm).toBe(0);
+    expect(loaded.preferences.sensitivityOffsets.smoke_fire).toBe(0);
 
     const exported = JSON.parse(await db.exportMetadataJson()) as Record<string, unknown>;
     expect(exported.note).toMatch(/no raw audio/i);
@@ -423,7 +424,7 @@ describe('HootDb local IndexedDB persistence', () => {
     expect(loaded.presetId).toBe('noisy_cafe');
     expect(loaded.outputMode).toBe('chime');
     expect(loaded.enabledTriggers.knock).toBe(false);
-    expect(loaded.enabledTriggers.attention).toBe(true);
+    expect(loaded.enabledTriggers.clap_snap).toBe(true);
     expect(loaded.enabledTriggers.doorbell).toBe(true);
     expect(loaded.sensitivityOffsets.doorbell).toBe(0.08);
     expect(loaded.sensitivityOffsets.knock).toBe(0);
@@ -434,5 +435,50 @@ describe('HootDb local IndexedDB persistence', () => {
     await db.savePreferences({ cloudSyncConsent: false });
     expect((await db.loadPreferences()).cloudSyncConsent).toBe(false);
     db.close();
+  });
+
+  it('persists v2 customization, multi-custom fingerprints, deleteLocalAlert, and calibrated baseline anchors', async () => {
+    const factory = new FakeIndexedDbFactory();
+    const db1 = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+
+    const baseline = createDefaultBaseline(-58);
+    baseline.calibratedFloorRmsDb = -58;
+    baseline.calibratedBandFloorDb = new Float32Array(DSP_BAND_COUNT).fill(-64);
+
+    await db1.savePreferences({
+      baseline,
+      delivery: { chimeEnabled: true, chimeStyle: 'bell', chimeVolume: 0.85, vibratePattern: 'urgent' },
+      accentColor: 'indigo',
+      historyLimit: 500,
+      ignoredYamnetClasses: ['Typing', 'Music'],
+      addedLibrarySounds: ['steam_whistle'],
+      relayPreferences: { deviceName: 'Office Mac', role: 'receiver', muteLocalWhileRelaying: true },
+    });
+
+    const fp1 = makeSampleFingerprint({ id: 'fp-1', label: 'Kettle' });
+    const fp2 = makeSampleFingerprint({ id: 'fp-2', label: 'Intercom' });
+    await db1.saveCustomFingerprints([fp1, fp2]);
+
+    await db1.saveAlert(makeSampleAlert(1));
+    await db1.saveAlert(makeSampleAlert(2));
+    await db1.deleteLocalAlert('alert-1');
+    db1.close();
+
+    const db2 = new HootDb({ indexedDB: factory as unknown as IDBFactory });
+    const loaded = await db2.loadAll();
+    expect(loaded.preferences.delivery.chimeStyle).toBe('bell');
+    expect(loaded.preferences.accentColor).toBe('indigo');
+    expect(loaded.preferences.historyLimit).toBe(500);
+    expect(loaded.preferences.ignoredYamnetClasses).toEqual(['Typing', 'Music']);
+    expect(loaded.preferences.addedLibrarySounds).toEqual(['steam_whistle']);
+    expect(loaded.preferences.relayPreferences.deviceName).toBe('Office Mac');
+    expect(loaded.preferences.baseline.calibratedFloorRmsDb).toBe(-58);
+    expect(loaded.preferences.baseline.calibratedBandFloorDb?.[0]).toBe(-64);
+    expect(loaded.customFingerprints.map((f) => f.id)).toEqual(['fp-1', 'fp-2']);
+    expect(loaded.recentAlerts.map((a) => a.id)).toEqual(['alert-2']);
+
+    await db2.deleteCustomFingerprint('fp-1');
+    expect((await db2.loadCustomFingerprints()).map((f) => f.id)).toEqual(['fp-2']);
+    db2.close();
   });
 });

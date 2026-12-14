@@ -1,26 +1,20 @@
-html:has(.hoot-sheet[open]) {
-  overflow: hidden;
-}
-
 .hoot-sheet {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   max-width: 100%;
-  max-height: 100%;
+  max-height: 100dvh;
   margin: 0;
   padding: 0;
   border: 0;
+  background: transparent;
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: 1.5;
-  background: light-dark(
-    color-mix(in srgb, var(--ink) 36%, transparent),
-    color-mix(in srgb, var(--canvas) 78%, transparent)
-  );
   overscroll-behavior: contain;
+  overflow: hidden;
 }
 
 .hoot-sheet::backdrop {
@@ -31,28 +25,56 @@ html:has(.hoot-sheet[open]) {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  animation: hoot-scrim-in var(--duration-drawer) var(--ease-drawer);
 }
 
 .hoot-sheet[open][data-closing='true'] {
-  animation: hoot-scrim-out var(--duration-drawer) var(--ease-drawer) forwards;
   pointer-events: none;
 }
 
+/* Dedicated GPU-composited scrim inside <dialog> — animates ONLY opacity */
+.hoot-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: #000000;
+  opacity: 0.44;
+  will-change: opacity;
+  animation: hoot-backdrop-in var(--duration-drawer) var(--ease-drawer) both;
+}
+
+:root[data-theme='dark'] .hoot-sheet-backdrop {
+  opacity: 0.68;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .hoot-sheet-backdrop {
+    opacity: 0.68;
+  }
+}
+
+.hoot-sheet[open][data-closing='true'] .hoot-sheet-backdrop {
+  animation: hoot-backdrop-out var(--duration-drawer) var(--ease-drawer) forwards;
+}
+
 .hoot-sheet-panel {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   width: 100%;
   max-height: 90dvh;
   background: var(--panel);
   border: 1px solid var(--hairline);
-  border-bottom: 0;
+  border-block-end: 0;
   border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   overflow: hidden;
+  will-change: transform;
+  backface-visibility: hidden;
+  contain: layout paint;
+  transform: translate3d(0, 0, 0);
 }
 
 .hoot-sheet[open] .hoot-sheet-panel {
-  animation: hoot-sheet-up var(--duration-drawer) var(--ease-drawer);
+  animation: hoot-sheet-up var(--duration-drawer) var(--ease-drawer) both;
 }
 
 .hoot-sheet[open][data-closing='true'] .hoot-sheet-panel {
@@ -64,13 +86,16 @@ html:has(.hoot-sheet[open]) {
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  padding: var(--space-4) var(--space-3) var(--space-3) var(--space-5);
-  border-bottom: 1px solid var(--hairline);
+  padding-block-start: var(--space-4);
+  padding-block-end: var(--space-3);
+  padding-inline-start: var(--space-5);
+  padding-inline-end: var(--space-3);
+  border-block-end: 1px solid var(--hairline);
 }
 
 .hoot-sheet-title {
   margin: 0;
-  padding-top: var(--space-2);
+  padding-block-start: var(--space-1);
   font-size: var(--text-xl);
   font-weight: 600;
   line-height: 1.25;
@@ -82,7 +107,9 @@ html:has(.hoot-sheet[open]) {
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: var(--space-4) var(--space-5) calc(var(--space-6) + env(safe-area-inset-bottom));
+  padding-block-start: var(--space-4);
+  padding-block-end: calc(var(--space-6) + env(safe-area-inset-bottom));
+  padding-inline: var(--space-5);
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
@@ -92,11 +119,12 @@ html:has(.hoot-sheet[open]) {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .hoot-sheet-section + .hoot-sheet-section {
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--hairline);
+  padding-block-start: var(--space-6);
+  border-block-start: 1px solid var(--hairline);
 }
 
 .hoot-fieldset {
@@ -111,15 +139,16 @@ html:has(.hoot-sheet[open]) {
 
 .hoot-fieldset > legend {
   padding: 0;
-  margin-bottom: var(--space-2);
+  margin-block-end: var(--space-2);
 }
 
 .hoot-choice {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 56px;
-  padding: var(--space-2) var(--space-3);
+  min-height: 52px;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-3);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-inner);
   cursor: pointer;
@@ -127,8 +156,8 @@ html:has(.hoot-sheet[open]) {
 }
 
 .hoot-choice:has(input:checked) {
-  border-color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink);
+  border-color: var(--hoot-accent);
+  box-shadow: inset 0 0 0 1px var(--hoot-accent);
 }
 
 .hoot-choice:has(input:focus-visible) {
@@ -141,7 +170,7 @@ html:has(.hoot-sheet[open]) {
   width: 20px;
   height: 20px;
   margin: 0;
-  accent-color: var(--ink);
+  accent-color: var(--hoot-accent);
   cursor: pointer;
 }
 
@@ -153,11 +182,11 @@ html:has(.hoot-sheet[open]) {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: var(--space-3) 0;
+  padding-block: var(--space-3);
 }
 
 .hoot-slider-row + .hoot-slider-row {
-  border-top: 1px solid var(--hairline);
+  border-block-start: 1px solid var(--hairline);
 }
 
 .hoot-slider-head {
@@ -170,7 +199,7 @@ html:has(.hoot-sheet[open]) {
   width: 100%;
   height: var(--touch-target);
   margin: 0;
-  accent-color: var(--ink);
+  accent-color: var(--hoot-accent);
   cursor: pointer;
 }
 
@@ -185,6 +214,7 @@ html:has(.hoot-sheet[open]) {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  min-width: 0;
 }
 
 .hoot-field > label {
@@ -195,7 +225,8 @@ html:has(.hoot-sheet[open]) {
 .hoot-input {
   min-height: var(--touch-target);
   width: 100%;
-  padding: 0 var(--space-3);
+  padding-block: 0;
+  padding-inline: var(--space-3);
   border: 1px solid var(--hairline-strong);
   border-radius: var(--radius-inner);
   background: var(--panel);
@@ -208,7 +239,7 @@ html:has(.hoot-sheet[open]) {
 .hoot-input:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
-  border-color: var(--ink);
+  border-color: var(--hoot-accent);
 }
 
 .hoot-input[aria-invalid='true'] {
@@ -224,6 +255,11 @@ html:has(.hoot-sheet[open]) {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-inner);
   background: var(--panel-sunken);
+}
+
+.hoot-callout-notice {
+  border-color: var(--hoot-accent);
+  background: var(--hoot-accent-soft);
 }
 
 .hoot-callout-danger {
@@ -245,18 +281,28 @@ html:has(.hoot-sheet[open]) {
 }
 
 .hoot-disclosure[open] > summary {
-  margin-bottom: var(--space-2);
+  margin-block-end: var(--space-2);
 }
 
+/* Uniform 2-column grid for Test Alert tiles */
 .hoot-button-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2);
 }
 
 .hoot-button-grid > .hoot-btn {
   justify-content: flex-start;
   text-align: start;
+  min-width: 0;
+  padding-inline: var(--space-3);
+}
+
+.hoot-button-grid > .hoot-btn > .hoot-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -265,7 +311,7 @@ html:has(.hoot-sheet[open]) {
   }
 
   .hoot-choice:has(input:checked):hover {
-    border-color: var(--ink);
+    border-color: var(--hoot-accent);
   }
 
   .hoot-input:hover {
@@ -280,8 +326,8 @@ html:has(.hoot-sheet[open]) {
   }
 
   .hoot-sheet-panel {
-    max-width: 520px;
-    border-bottom: 1px solid var(--hairline);
+    max-width: 560px;
+    border-block-end: 1px solid var(--hairline);
     border-radius: var(--radius-sheet);
   }
 
@@ -294,45 +340,59 @@ html:has(.hoot-sheet[open]) {
   }
 
   .hoot-sheet-body {
-    padding-bottom: var(--space-6);
+    padding-block-end: var(--space-6);
   }
 }
 
-@keyframes hoot-scrim-in {
+@keyframes hoot-backdrop-in {
   from {
-    background-color: transparent;
+    opacity: 0;
   }
 }
 
-@keyframes hoot-scrim-out {
+@keyframes hoot-backdrop-out {
   to {
-    background-color: transparent;
+    opacity: 0;
   }
 }
 
 @keyframes hoot-sheet-up {
   from {
-    transform: translateY(100%);
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes hoot-sheet-down {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
   to {
-    transform: translateY(100%);
+    transform: translate3d(0, 100%, 0);
   }
 }
 
 @keyframes hoot-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes hoot-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
   to {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translate3d(0, 16px, 0);
   }
 }
 

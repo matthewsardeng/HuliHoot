@@ -1,4 +1,5 @@
-import type { AlertEvent, CustomFingerprint } from '../audio/types';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { getCategoryForTrigger, type AlertEvent, type CustomFingerprint } from '../audio/types';
 import type { AccountState } from '../contracts/hootContract';
 import {
   createDefaultLocalPreferences,
@@ -19,6 +20,8 @@ import {
 
 export interface CloudHydrationPayload {
   preferences: LocalPreferencesPatch | null;
+  customFingerprints: CustomFingerprint[];
+  /** Legacy compatibility alias for customFingerprints[0] ?? null */
   customFingerprint: CustomFingerprint | null;
   recentAlerts: AlertEvent[];
 }
@@ -29,9 +32,8 @@ export interface AccountSyncOptions {
   initialCloudSyncConsent?: boolean;
   onStateChange?: (state: AccountState) => void;
   onRemoteHydrate?: (payload: CloudHydrationPayload) => void;
+  onUserChange?: (userId: string | null) => void;
 }
-
-const PRIMARY_CLOUD_VECTOR_ID = 'primary';
 
 function createInitialAccountState(configured: boolean): AccountState {
   return {
@@ -42,6 +44,7 @@ function createInitialAccountState(configured: boolean): AccountState {
     syncStatus: 'idle',
     lastSyncedAtMs: null,
     errorMessage: null,
+    noticeMessage: null,
   };
 }
 
@@ -58,11 +61,19 @@ function toCloudPreferences(
   return {
     user_id: userId,
     preset_id: prefs.presetId,
-    output_mode: prefs.outputMode,
+    output_mode: prefs.delivery.chimeEnabled ? 'chime' : 'visual',
     enabled_triggers: { ...prefs.enabledTriggers },
     sensitivity_offsets: { ...prefs.sensitivityOffsets },
     cloud_sync_consent: cloudSyncConsent,
     updated_at: new Date().toISOString(),
+    alert_delivery: { ...prefs.delivery },
+    delivery_overrides: prefs.deliveryOverrides,
+    profiles: prefs.profiles,
+    active_profile_id: prefs.activeProfileId,
+    ignored_classes: [...prefs.ignoredYamnetClasses],
+    added_library_sounds: [...prefs.addedLibrarySounds],
+    accent_color: prefs.accentColor,
+    history_limit: prefs.historyLimit,
   };
 }
 
@@ -71,6 +82,7 @@ function toCloudAlert(userId: string, event: AlertEvent): CloudAlertRecord {
     id: event.id,
     user_id: userId,
     trigger_id: event.triggerId,
+    category_id: event.categoryId ?? getCategoryForTrigger(event.triggerId),
     label: event.label,
     detected_at: toIsoTimestamp(event.timestampMs),
     confidence: Math.max(0, Math.min(1, Number.isFinite(event.confidence) ? event.confidence : 0)),
@@ -80,6 +92,7 @@ function toCloudAlert(userId: string, event: AlertEvent): CloudAlertRecord {
     explanation: String(event.explanation ?? ''),
     simulated: Boolean(event.simulated),
     marked_false_alarm: Boolean(event.markedFalseAlarm),
+    source_device_name: event.sourceDeviceName ?? '',
   };
 }
 
@@ -88,6 +101,7 @@ function fromCloudAlert(record: CloudAlertRecord): AlertEvent {
   return {
     id: record.id,
     triggerId: record.trigger_id,
+    categoryId: record.category_id ?? getCategoryForTrigger(record.trigger_id),
     label: record.label,
     timestampMs: Number.isFinite(parsedMs) ? parsedMs : Date.now(),
     confidence: record.confidence,
@@ -97,13 +111,14 @@ function fromCloudAlert(record: CloudAlertRecord): AlertEvent {
     explanation: record.explanation,
     ...(record.simulated ? { simulated: true } : {}),
     ...(record.marked_false_alarm ? { markedFalseAlarm: true } : {}),
+    ...(record.source_device_name ? { sourceDeviceName: record.source_device_name } : {}),
   };
 }
 
 function toCloudVector(userId: string, fp: CustomFingerprint): CloudCustomVectorRecord {
   const nowIso = new Date().toISOString();
   return {
-    id: PRIMARY_CLOUD_VECTOR_ID,
+    id: fp.id || 'primary',
     user_id: userId,
     label: fp.label.trim() || 'Custom Sound',
     vector_32: validateVector32(fp.vector),
@@ -129,6 +144,7 @@ function fromCloudVector(record: CloudCustomVectorRecord): CustomFingerprint {
     activeFrameCount: record.active_frame_count,
     quality: record.quality,
     qualityMessage: record.quality_message,
+    enabled: true,
   };
 }
 
@@ -138,6 +154,13 @@ function sanitizeExportPreferences(prefs: StoredLocalPreferences) {
     outputMode: prefs.outputMode,
     enabledTriggers: { ...prefs.enabledTriggers },
     sensitivityOffsets: { ...prefs.sensitivityOffsets },
+    delivery: { ...prefs.delivery },
+    deliveryOverrides: prefs.deliveryOverrides,
+    activeProfileId: prefs.activeProfileId,
+    ignoredYamnetClasses: [...prefs.ignoredYamnetClasses],
+    addedLibrarySounds: [...prefs.addedLibrarySounds],
+    accentColor: prefs.accentColor,
+    historyLimit: prefs.historyLimit,
     cloudSyncConsent: Boolean(prefs.cloudSyncConsent),
     baseline: {
       calibratedAtMs: prefs.baseline.calibratedAtMs,
@@ -162,6 +185,8 @@ function sanitizeExportFingerprint(fp: CustomFingerprint | null): CustomFingerpr
       activeFrameCount: fp.activeFrameCount,
       quality: fp.quality,
       qualityMessage: fp.qualityMessage,
+      ...(fp.icon ? { icon: fp.icon } : {}),
+      enabled: fp.enabled ?? true,
     };
   } catch {
     return null;
@@ -172,6 +197,7 @@ function sanitizeExportAlerts(alerts: AlertEvent[]): AlertEvent[] {
   return alerts.map((event) => ({
     id: event.id,
     triggerId: event.triggerId,
+    ...(event.categoryId ? { categoryId: event.categoryId } : {}),
     label: event.label,
     timestampMs: event.timestampMs,
     confidence: event.confidence,
@@ -183,6 +209,7 @@ function sanitizeExportAlerts(alerts: AlertEvent[]): AlertEvent[] {
     ...(typeof event.markedFalseAlarm === 'boolean'
       ? { markedFalseAlarm: event.markedFalseAlarm }
       : {}),
+    ...(event.sourceDeviceName ? { sourceDeviceName: event.sourceDeviceName } : {}),
   }));
 }
 
@@ -191,6 +218,7 @@ export class AccountSync {
   private readonly isOnlineFn: () => boolean;
   private readonly onStateChange?: (state: AccountState) => void;
   private readonly onRemoteHydrate?: (payload: CloudHydrationPayload) => void;
+  private readonly onUserChange?: (userId: string | null) => void;
 
   private state: AccountState;
   private userId: string | null = null;
@@ -211,11 +239,25 @@ export class AccountSync {
     this.localConsentHint = Boolean(options.initialCloudSyncConsent);
     this.onStateChange = options.onStateChange;
     this.onRemoteHydrate = options.onRemoteHydrate;
+    this.onUserChange = options.onUserChange;
     this.state = createInitialAccountState(this.gateway !== null);
   }
 
   getState(): AccountState {
     return this.state;
+  }
+
+  getUserId(): string | null {
+    return this.userId;
+  }
+
+  getRealtimeClient(): SupabaseClient | null {
+    return this.gateway?.getRealtimeClient?.() ?? null;
+  }
+
+  clearNotice(): void {
+    if (this.disposed || this.state.noticeMessage === null) return;
+    this.patch({ noticeMessage: null });
   }
 
   setLocalConsentHint(consent: boolean): void {
@@ -229,7 +271,7 @@ export class AccountSync {
     this.unsubscribeAuth = this.gateway.onAuthStateChange((user) => {
       if (this.disposed) return;
       if (!user) {
-        this.userId = null;
+        this.setUserId(null);
         this.patch({
           status: 'guest',
           email: null,
@@ -240,11 +282,12 @@ export class AccountSync {
         return;
       }
       if (this.userId !== user.id) {
-        this.userId = user.id;
+        this.setUserId(user.id);
         this.patch({
           status: 'authenticated',
           email: user.email,
           errorMessage: null,
+          noticeMessage: null,
         });
       }
     });
@@ -282,25 +325,27 @@ export class AccountSync {
       this.patch({
         status: 'guest',
         errorMessage:
-          'Cloud sync is not configured in this build. Hoot continues running 100% locally.',
+          'Cloud sync is not configured in this build. HuliHoot continues running 100% locally.',
+        noticeMessage: null,
       });
       return;
     }
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
-      this.patch({ errorMessage: 'Enter both email and password to sign in.' });
+      this.patch({ errorMessage: 'Enter both email and password to sign in.', noticeMessage: null });
       return;
     }
     if (!this.isOnlineFn()) {
       this.patch({
         syncStatus: 'offline',
         errorMessage: 'You are offline. Reconnect to sign in, or continue in Guest Mode.',
+        noticeMessage: null,
       });
       return;
     }
 
-    this.patch({ status: 'signing_in', errorMessage: null });
+    this.patch({ status: 'signing_in', errorMessage: null, noticeMessage: null });
     try {
       const result = await this.gateway.signInWithPassword(trimmedEmail, password);
       if (this.disposed) return;
@@ -333,29 +378,31 @@ export class AccountSync {
       this.patch({
         status: 'guest',
         errorMessage:
-          'Cloud sync is not configured in this build. Hoot continues running 100% locally.',
+          'Cloud sync is not configured in this build. HuliHoot continues running 100% locally.',
+        noticeMessage: null,
       });
       return;
     }
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      this.patch({ errorMessage: 'Enter a valid email address.' });
+      this.patch({ errorMessage: 'Enter a valid email address.', noticeMessage: null });
       return;
     }
     if (password.length < 6) {
-      this.patch({ errorMessage: 'Password must be at least 6 characters.' });
+      this.patch({ errorMessage: 'Password must be at least 6 characters.', noticeMessage: null });
       return;
     }
     if (!this.isOnlineFn()) {
       this.patch({
         syncStatus: 'offline',
         errorMessage: 'You are offline. Reconnect to create an account.',
+        noticeMessage: null,
       });
       return;
     }
 
-    this.patch({ status: 'signing_in', errorMessage: null });
+    this.patch({ status: 'signing_in', errorMessage: null, noticeMessage: null });
     try {
       const result = await this.gateway.signUp(trimmedEmail, password);
       if (this.disposed) return;
@@ -366,27 +413,31 @@ export class AccountSync {
           cloudSyncConsent: false,
           syncStatus: 'error',
           errorMessage: result.error,
+          noticeMessage: null,
         });
         return;
       }
       if (result.needsConfirmation || !result.user) {
+        // Put email-confirmation prompt into noticeMessage, NEVER errorMessage
         this.patch({
           status: 'guest',
           email: null,
           cloudSyncConsent: false,
           syncStatus: 'idle',
-          errorMessage: 'Check your email to confirm your account, then sign in.',
+          errorMessage: null,
+          noticeMessage: 'Check your email to confirm your account, then sign in.',
         });
         return;
       }
 
-      this.userId = result.user.id;
+      this.setUserId(result.user.id);
       this.patch({
         status: 'authenticated',
         email: result.user.email,
         cloudSyncConsent: false,
         syncStatus: 'idle',
         errorMessage: null,
+        noticeMessage: null,
       });
     } catch (err) {
       if (this.disposed) return;
@@ -396,6 +447,7 @@ export class AccountSync {
         cloudSyncConsent: false,
         syncStatus: this.isOnlineFn() ? 'error' : 'offline',
         errorMessage: err instanceof Error ? err.message : 'Account sign-up failed.',
+        noticeMessage: null,
       });
     }
   }
@@ -409,7 +461,7 @@ export class AccountSync {
         // Always reset local auth state even when offline
       }
     }
-    this.userId = null;
+    this.setUserId(null);
     this.localConsentHint = false;
     this.patch({
       status: 'guest',
@@ -418,6 +470,7 @@ export class AccountSync {
       syncStatus: 'idle',
       lastSyncedAtMs: null,
       errorMessage: null,
+      noticeMessage: null,
     });
   }
 
@@ -444,14 +497,19 @@ export class AccountSync {
       await this.gateway.upsertPreferences(toCloudPreferences(this.userId, prefs, enabled));
 
       if (enabled && localSnapshot) {
-        if (localSnapshot.customFingerprint) {
-          await this.gateway.upsertCustomVector(
-            toCloudVector(this.userId, localSnapshot.customFingerprint),
-          );
+        const vectors =
+          localSnapshot.customFingerprints?.length > 0
+            ? localSnapshot.customFingerprints
+            : localSnapshot.customFingerprint
+              ? [localSnapshot.customFingerprint]
+              : [];
+        for (const fp of vectors) {
+          await this.gateway.upsertCustomVector(toCloudVector(this.userId, fp));
         }
+        const limit = prefs.historyLimit ?? MAX_LOCAL_ALERTS;
         const realAlerts = localSnapshot.recentAlerts
           .filter((evt) => !evt.simulated)
-          .slice(0, MAX_LOCAL_ALERTS);
+          .slice(0, limit);
         for (const alert of realAlerts) {
           await this.gateway.upsertAlertLog(toCloudAlert(this.userId, alert));
         }
@@ -560,6 +618,29 @@ export class AccountSync {
     }
   }
 
+  async deleteCustomFingerprint(id: string): Promise<void> {
+    if (!this.canWriteToCloud()) return;
+    if (!this.isOnlineFn()) {
+      this.patch({ syncStatus: 'offline' });
+      return;
+    }
+
+    this.patch({ syncStatus: 'syncing', errorMessage: null });
+    try {
+      if (this.gateway!.deleteCustomVector) {
+        await this.gateway!.deleteCustomVector(this.userId!, id);
+      }
+      if (this.disposed) return;
+      this.patch({ syncStatus: 'synced', lastSyncedAtMs: Date.now(), errorMessage: null });
+    } catch (err) {
+      if (this.disposed) return;
+      this.patch({
+        syncStatus: this.isOnlineFn() ? 'error' : 'offline',
+        errorMessage: err instanceof Error ? err.message : 'Failed to delete custom sound vector.',
+      });
+    }
+  }
+
   async deleteCloudLogs(): Promise<void> {
     if (this.disposed || !this.gateway || !this.userId || this.state.status !== 'authenticated') {
       return;
@@ -593,7 +674,7 @@ export class AccountSync {
   async deleteAccount(): Promise<void> {
     if (this.disposed) return;
     if (!this.gateway || !this.userId || this.state.status !== 'authenticated') {
-      this.userId = null;
+      this.setUserId(null);
       this.localConsentHint = false;
       this.patch({
         status: 'guest',
@@ -602,6 +683,7 @@ export class AccountSync {
         syncStatus: 'idle',
         lastSyncedAtMs: null,
         errorMessage: null,
+        noticeMessage: null,
       });
       return;
     }
@@ -618,7 +700,7 @@ export class AccountSync {
       await this.gateway.deleteMyAccount();
       await this.gateway.signOut().catch(() => undefined);
       if (this.disposed) return;
-      this.userId = null;
+      this.setUserId(null);
       this.localConsentHint = false;
       this.patch({
         status: 'guest',
@@ -627,6 +709,7 @@ export class AccountSync {
         syncStatus: 'idle',
         lastSyncedAtMs: null,
         errorMessage: null,
+        noticeMessage: null,
       });
     } catch (err) {
       if (this.disposed) return;
@@ -640,6 +723,7 @@ export class AccountSync {
   async exportUserData(localSnapshot: LocalHootSnapshot): Promise<string> {
     let cloudSection: {
       preferences: CloudPreferencesRecord | null;
+      customVectors: CloudCustomVectorRecord[];
       customVector: CloudCustomVectorRecord | null;
       alertLogs: CloudAlertRecord[];
     } | null = null;
@@ -652,16 +736,28 @@ export class AccountSync {
       this.isOnlineFn()
     ) {
       try {
-        const [preferences, customVector, alertLogs] = await Promise.all([
+        const [preferences, customVectors, alertLogs] = await Promise.all([
           this.gateway.fetchPreferences(this.userId),
-          this.gateway.fetchCustomVector(this.userId),
-          this.gateway.fetchAlertLogs(this.userId, MAX_LOCAL_ALERTS),
+          this.fetchAllRemoteVectors(this.userId),
+          this.gateway.fetchAlertLogs(
+            this.userId,
+            localSnapshot.preferences.historyLimit ?? MAX_LOCAL_ALERTS,
+          ),
         ]);
-        cloudSection = { preferences, customVector, alertLogs };
+        cloudSection = {
+          preferences,
+          customVectors,
+          customVector: customVectors[0] ?? null,
+          alertLogs,
+        };
       } catch {
         cloudSection = null;
       }
     }
+
+    const localVectors = (localSnapshot.customFingerprints ?? [])
+      .map((fp) => sanitizeExportFingerprint(fp))
+      .filter((fp): fp is CustomFingerprint => fp !== null);
 
     return JSON.stringify(
       {
@@ -674,7 +770,8 @@ export class AccountSync {
         },
         local: {
           preferences: sanitizeExportPreferences(localSnapshot.preferences),
-          customFingerprint: sanitizeExportFingerprint(localSnapshot.customFingerprint),
+          customFingerprints: localVectors,
+          customFingerprint: localVectors[0] ?? sanitizeExportFingerprint(localSnapshot.customFingerprint),
           recentAlerts: sanitizeExportAlerts(localSnapshot.recentAlerts),
         },
         ...(cloudSection ? { cloud: cloudSection } : {}),
@@ -691,6 +788,25 @@ export class AccountSync {
     this.unsubscribeAuth = null;
   }
 
+  private setUserId(nextId: string | null): void {
+    if (this.userId === nextId) return;
+    this.userId = nextId;
+    try {
+      this.onUserChange?.(nextId);
+    } catch {
+      // Isolate listener errors
+    }
+  }
+
+  private async fetchAllRemoteVectors(userId: string): Promise<CloudCustomVectorRecord[]> {
+    if (!this.gateway) return [];
+    if (this.gateway.fetchCustomVectors) {
+      return this.gateway.fetchCustomVectors(userId);
+    }
+    const single = await this.gateway.fetchCustomVector(userId);
+    return single ? [single] : [];
+  }
+
   private canWriteToCloud(): boolean {
     return Boolean(
       !this.disposed &&
@@ -705,7 +821,7 @@ export class AccountSync {
     user: AuthSessionUser,
     useLocalHintWhenOffline: boolean,
   ): Promise<void> {
-    this.userId = user.id;
+    this.setUserId(user.id);
 
     if (!this.isOnlineFn()) {
       this.patch({
@@ -714,6 +830,7 @@ export class AccountSync {
         cloudSyncConsent: useLocalHintWhenOffline ? this.localConsentHint : false,
         syncStatus: 'offline',
         errorMessage: null,
+        noticeMessage: null,
       });
       return;
     }
@@ -723,6 +840,7 @@ export class AccountSync {
       email: user.email,
       syncStatus: 'syncing',
       errorMessage: null,
+      noticeMessage: null,
     });
 
     try {
@@ -733,11 +851,14 @@ export class AccountSync {
       this.localConsentHint = consent;
 
       if (consent) {
-        const [remoteVector, remoteAlerts] = await Promise.all([
-          this.gateway!.fetchCustomVector(user.id),
-          this.gateway!.fetchAlertLogs(user.id, MAX_LOCAL_ALERTS),
+        const limit = remotePrefs?.history_limit ?? MAX_LOCAL_ALERTS;
+        const [remoteVectors, remoteAlerts] = await Promise.all([
+          this.fetchAllRemoteVectors(user.id),
+          this.gateway!.fetchAlertLogs(user.id, limit),
         ]);
         if (this.disposed || this.userId !== user.id) return;
+
+        const hydratedFingerprints = remoteVectors.map(fromCloudVector);
 
         this.onRemoteHydrate?.({
           preferences: remotePrefs
@@ -747,9 +868,26 @@ export class AccountSync {
                 enabledTriggers: remotePrefs.enabled_triggers,
                 sensitivityOffsets: remotePrefs.sensitivity_offsets,
                 cloudSyncConsent: true,
+                ...(remotePrefs.alert_delivery ? { delivery: remotePrefs.alert_delivery } : {}),
+                ...(remotePrefs.delivery_overrides
+                  ? { deliveryOverrides: remotePrefs.delivery_overrides }
+                  : {}),
+                ...(remotePrefs.profiles ? { profiles: remotePrefs.profiles } : {}),
+                ...(remotePrefs.active_profile_id
+                  ? { activeProfileId: remotePrefs.active_profile_id }
+                  : {}),
+                ...(remotePrefs.ignored_classes
+                  ? { ignoredYamnetClasses: remotePrefs.ignored_classes }
+                  : {}),
+                ...(remotePrefs.added_library_sounds
+                  ? { addedLibrarySounds: remotePrefs.added_library_sounds }
+                  : {}),
+                ...(remotePrefs.accent_color ? { accentColor: remotePrefs.accent_color } : {}),
+                ...(remotePrefs.history_limit ? { historyLimit: remotePrefs.history_limit } : {}),
               }
             : null,
-          customFingerprint: remoteVector ? fromCloudVector(remoteVector) : null,
+          customFingerprints: hydratedFingerprints,
+          customFingerprint: hydratedFingerprints[0] ?? null,
           recentAlerts: remoteAlerts.map(fromCloudAlert),
         });
 
@@ -760,6 +898,7 @@ export class AccountSync {
           syncStatus: 'synced',
           lastSyncedAtMs: Date.now(),
           errorMessage: null,
+          noticeMessage: null,
         });
         return;
       }
@@ -770,6 +909,7 @@ export class AccountSync {
         cloudSyncConsent: false,
         syncStatus: 'idle',
         errorMessage: null,
+        noticeMessage: null,
       });
     } catch (err) {
       if (this.disposed) return;

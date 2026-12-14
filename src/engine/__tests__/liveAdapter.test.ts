@@ -8,7 +8,8 @@ import { HootDb } from '../../storage/hootDb';
 import { AccountSync } from '../../supabase/accountSync';
 import type { HootSupabaseGateway } from '../../supabase/client';
 import type { YamnetLike } from '../audioPipeline';
-import { LiveHootAdapter } from '../liveAdapter';
+import { LiveHootAdapter, shouldSuppressAlertForSnooze } from '../liveAdapter';
+import { DeviceRelay } from '../../relay/deviceRelay';
 import { SoundMonitor, type MicController } from '../soundMonitor';
 
 class FakeMic implements MicController {
@@ -48,11 +49,24 @@ function createFakeYamnet(): YamnetLike {
     },
     resetRingBuffer: () => {},
     pushAndMaybeClassify: (
-      _samples: Float32Array,
+      samples: Float32Array,
       _sampleRate: number,
       timestampMs: number,
     ): YamnetFrame | null => {
       if (!ready) return null;
+      let peak = 0;
+      for (let i = 0; i < samples.length; i += 1) {
+        const a = Math.abs(samples[i]);
+        if (a > peak) peak = a;
+      }
+      if (peak > 0.2) {
+        return {
+          timestampMs,
+          latencyMs: 4.2,
+          topCategories: [{ categoryName: 'Knock', score: 0.84 }],
+          scoresByLabel: { Knock: 0.84 },
+        };
+      }
       return {
         timestampMs,
         latencyMs: 4.2,
@@ -604,5 +618,104 @@ describe('LiveHootAdapter', () => {
       adapter.dispose();
     }
     warnSpy.mockRestore();
+  });
+
+  it('queues up to 5 continuous activeAlerts with per-alert auto-dismiss and respects Snooze + Emergency breakthrough', async () => {
+    vi.useFakeTimers();
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({
+        env: { document: null, NotificationCtor: null, vibrate: null },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    adapter.actions.updateDelivery({ autoDismissSec: 5 });
+
+    // Fire 6 continuous alerts -> capped at 5 activeAlerts
+    for (let i = 0; i < 6; i += 1) {
+      adapter.actions.triggerSimulatedAlert(i % 2 === 0 ? 'knock' : 'doorbell');
+    }
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(5);
+    expect(adapter.getSnapshot().activeAlert?.id).toBe(adapter.getSnapshot().activeAlerts[0].id);
+
+    // Dismiss head alert manually
+    const firstId = adapter.getSnapshot().activeAlerts[0].id;
+    adapter.actions.dismissAlert(firstId);
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(4);
+
+    // Remaining alerts auto-dismiss after 5 seconds
+    vi.advanceTimersByTime(5_100);
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(0);
+    expect(adapter.getSnapshot().activeAlert).toBeNull();
+
+    // Snooze suppresses non-emergency triggers while allowing emergency smoke_fire breakthrough
+    adapter.actions.snoozeFor(15, true);
+    const snoozeState = adapter.getSnapshot().snooze;
+    expect(shouldSuppressAlertForSnooze(snoozeState, 'knock')).toBe(true);
+    expect(shouldSuppressAlertForSnooze(snoozeState, 'smoke_fire')).toBe(false);
+
+    adapter.actions.cancelSnooze();
+    expect(shouldSuppressAlertForSnooze(adapter.getSnapshot().snooze, 'knock')).toBe(false);
+
+    adapter.dispose();
+    vi.useRealTimers();
+  });
+
+  it('relays alerts via DeviceRelay and honors muteLocalWhileRelaying for Listener role', async () => {
+    const vibrateMock = vi.fn(() => true);
+    let broadcastHandler: ((pkt: unknown) => void) | null = null;
+    const sentPackets: unknown[] = [];
+
+    const relay = new DeviceRelay({
+      deviceId: 'dev-1',
+      initialRole: 'listener',
+      initialDeviceName: 'Hallway Phone',
+      initialMuteLocalWhileRelaying: true,
+      transportFactory: () => ({
+        kind: 'custom',
+        async connect(_ch, _self, handlers) {
+          broadcastHandler = handlers.onBroadcast as (pkt: unknown) => void;
+          handlers.onStatusChange('connected', null);
+          return 'connected';
+        },
+        async send(pkt) {
+          sentPackets.push(pkt);
+        },
+        async updatePresence() {},
+        async disconnect() {},
+      }),
+    });
+
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({
+        env: { document: null, NotificationCtor: null, vibrate: vibrateMock },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      relay,
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    await adapter.actions.createRelayRoom();
+    expect(adapter.getSnapshot().relay.status).toBe('connected');
+
+    // Listener with muteLocalWhileRelaying=true publishes encrypted packet but skips local vibration
+    adapter.actions.triggerSimulatedAlert('knock');
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sentPackets).toHaveLength(1);
+    expect(vibrateMock).not.toHaveBeenCalled();
+    expect(broadcastHandler).not.toBeNull();
+
+    adapter.dispose();
   });
 });

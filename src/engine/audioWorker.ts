@@ -38,6 +38,7 @@ workerScope.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
           config: msg.config,
           baseline: msg.baseline,
           customFingerprint: msg.customFingerprint,
+          customFingerprints: msg.customFingerprints,
         })
         .then((info) => {
           workerScope.postMessage({ type: 'initResult', requestId: msg.requestId, ok: true, info });
@@ -64,7 +65,7 @@ workerScope.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       core.cancelCalibration();
       break;
     case 'startTeach':
-      core.startTeach(msg.label, msg.durationMs);
+      core.startTeach(msg.label, msg.durationMs, msg.icon);
       break;
     case 'cancelTeach':
       core.cancelTeach();
@@ -72,8 +73,23 @@ workerScope.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
     case 'clearCustomSound':
       core.clearCustomSound();
       break;
+    case 'removeCustomSound':
+      core.removeCustomSound(msg.id);
+      break;
     case 'setCustomFingerprint':
       core.setCustomFingerprint(msg.fingerprint);
+      break;
+    case 'setCustomFingerprints':
+      core.setCustomFingerprints(msg.fingerprints);
+      break;
+    case 'setAddedLibrarySounds':
+      core.setAddedLibrarySounds(msg.ids);
+      break;
+    case 'setIgnoredYamnetClasses':
+      core.setIgnoredYamnetClasses(msg.classes);
+      break;
+    case 'setCooldownMs':
+      core.setCooldownMs(msg.cooldownMs);
       break;
     case 'setBaseline':
       core.setBaseline(msg.baseline);

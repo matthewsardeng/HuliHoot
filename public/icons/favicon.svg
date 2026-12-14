@@ -1,17 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <style>
-    .bg { fill: #F7F6F2; }
-    .mark { stroke: #161616; }
-    @media (prefers-color-scheme: dark) {
-      .bg { fill: #1B1B19; }
-      .mark { stroke: #EDEDEA; }
-    }
-  </style>
-  <rect class="bg" width="64" height="64" rx="14"/>
-  <g class="mark" transform="translate(8 8)" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect width="48" height="48" rx="10.5" fill="#F7F6F2"/>
+  <g fill="none" stroke="#161616" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 15 L16 9.5 L24 15 L32 9.5 L40 15"/>
     <circle cx="16.5" cy="25" r="7"/>
     <circle cx="31.5" cy="25" r="7"/>
-    <path d="M21.25 33.5 L24 37.5 L26.75 33.5"/>
   </g>
+  <path d="M21.25 33.5 L24 37.5 L26.75 33.5" fill="none" stroke="#B45309" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

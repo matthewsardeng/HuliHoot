@@ -1,73 +1,84 @@
-import { Contrast, Moon, SlidersHorizontal, Smartphone, Sun, UserRound } from 'lucide-react';
 import type { ThemeMode } from '../../contracts';
+import { HootIcon } from '../icons/HootIcon';
 import { HootLogo } from './HootLogo';
-
-const THEME_NEXT: Record<ThemeMode, ThemeMode> = {
-  light: 'dark',
-  dark: 'high-contrast',
-  'high-contrast': 'light',
-};
-
-const THEME_LABEL: Record<ThemeMode, string> = {
-  light: 'Light theme',
-  dark: 'Dark theme',
-  'high-contrast': 'High contrast theme',
-};
 
 interface TopBarProps {
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
+  relayConnected?: boolean;
+  onOpenPair: () => void;
   onOpenStandby: () => void;
   onOpenTuning: () => void;
   onOpenAccount: () => void;
 }
 
-export function TopBar({ theme, onThemeChange, onOpenStandby, onOpenTuning, onOpenAccount }: TopBarProps) {
-  const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Contrast;
-  const next = THEME_NEXT[theme];
+export function TopBar({
+  theme,
+  onThemeChange,
+  relayConnected = false,
+  onOpenPair,
+  onOpenStandby,
+  onOpenTuning,
+  onOpenAccount,
+}: TopBarProps) {
+  const nextTheme: ThemeMode = theme === 'light' ? 'dark' : 'light';
+  const currentLabel = theme === 'light' ? 'Light mode' : 'Dark mode';
+  const nextLabel = nextTheme === 'light' ? 'light mode' : 'dark mode';
 
   return (
-    <header className="flex items-center gap-2" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-      <h1 className="m-0 flex flex-1 items-center gap-2 text-[length:var(--text-lg)] font-semibold">
-        <HootLogo size={28} />
-        <span>Hoot</span>
+    <header className="hoot-topbar">
+      <h1 className="hoot-topbar-brand">
+        <HootLogo size={26} style={{ color: 'var(--hoot-accent)' }} />
+        <span className="truncate">HuliHoot</span>
       </h1>
-      <button
-        type="button"
-        className="hoot-icon-btn"
-        onClick={() => onThemeChange(next)}
-        aria-label={`${THEME_LABEL[theme]}. Switch to ${THEME_LABEL[next].toLowerCase()}`}
-        title={`Switch to ${THEME_LABEL[next].toLowerCase()}`}
-      >
-        <ThemeIcon size={20} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="hoot-icon-btn"
-        onClick={onOpenStandby}
-        aria-label="Desk standby screen"
-        title="Desk standby screen"
-      >
-        <Smartphone size={20} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="hoot-icon-btn"
-        onClick={onOpenTuning}
-        aria-label="Room tuning"
-        title="Room tuning"
-      >
-        <SlidersHorizontal size={20} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="hoot-icon-btn"
-        onClick={onOpenAccount}
-        aria-label="Account and privacy"
-        title="Account and privacy"
-      >
-        <UserRound size={20} aria-hidden="true" />
-      </button>
+      <div className="hoot-topbar-actions">
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={() => onThemeChange(nextTheme)}
+          aria-label={`${currentLabel}. Switch to ${nextLabel}`}
+          title={`Switch to ${nextLabel}`}
+        >
+          <HootIcon name={theme === 'light' ? 'sun' : 'moon'} size={21} jiggle />
+        </button>
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={onOpenPair}
+          aria-label={relayConnected ? 'Pair device (connected)' : 'Pair device'}
+          title="Pair device"
+        >
+          <HootIcon name={relayConnected ? 'wifi' : 'link'} size={21} jiggle />
+          {relayConnected ? <span className="hoot-icon-dot" aria-hidden="true" /> : null}
+        </button>
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={onOpenStandby}
+          aria-label="Desk standby screen"
+          title="Desk standby screen"
+        >
+          <HootIcon name="smartphone" size={21} jiggle />
+        </button>
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={onOpenTuning}
+          aria-label="Options and room tuning"
+          title="Options and room tuning"
+        >
+          <HootIcon name="sliders" size={21} jiggle />
+        </button>
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={onOpenAccount}
+          aria-label="Account, privacy and legal"
+          title="Account, privacy and legal"
+        >
+          <HootIcon name="user" size={21} jiggle />
+        </button>
+      </div>
     </header>
   );
 }

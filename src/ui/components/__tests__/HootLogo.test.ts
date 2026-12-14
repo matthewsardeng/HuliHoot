@@ -12,9 +12,9 @@ describe('HootLogo', () => {
   });
 
   it('exposes an accessible name when titled', () => {
-    const html = renderToStaticMarkup(createElement(HootLogo, { title: 'Hoot', size: 32 }));
+    const html = renderToStaticMarkup(createElement(HootLogo, { title: 'HuliHoot', size: 32 }));
     expect(html).toContain('role="img"');
-    expect(html).toContain('<title>Hoot</title>');
+    expect(html).toContain('<title>HuliHoot</title>');
     expect(html).toContain('width="32"');
   });
 });

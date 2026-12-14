@@ -1,39 +1,62 @@
 import { AlertDispatcher } from '../alerts/alertDispatcher';
 import type { MicError, MicErrorCode } from '../audio/micStream';
 import {
-  TRIGGER_META,
+  getCategoryForTrigger,
+  getTriggerMeta,
+  getTriggersForCategory,
+  isEmergencyTrigger,
   type AlertEvent,
   type EnvironmentPresetId,
+  type ExtraLibraryTriggerId,
+  type SoundCategoryId,
   type SuppressionStatus,
   type TriggerId,
 } from '../audio/types';
 import {
+  DEFAULT_ALERT_DELIVERY,
+  DEFAULT_DELIVERY_OVERRIDES,
+  DEFAULT_PROFILES,
+  DEFAULT_SNOOZE_STATE,
+  resolveDeliveryForAlert,
   SENSITIVITY_MAX,
   SENSITIVITY_MIN,
   SENSITIVITY_STEP,
+  type AccentColorId,
   type AccountState,
+  type AlertDeliveryConfig,
+  type DeliveryOverrides,
+  type DeviceRole,
+  type HistoryLimit,
   type HootActions,
   type HootController,
+  type HootProfile,
   type HootSnapshot,
   type MicErrorState,
   type OutputMode,
+  type QuietHoursConfig,
+  type RelayMode,
+  type RelayState,
+  type SnoozeState,
   type TelemetrySnapshot,
 } from '../contracts/hootContract';
+import { DeviceRelay, normalizeRoomCode } from '../relay/deviceRelay';
 import {
   createDefaultLocalPreferences,
   HootDb,
-  MAX_LOCAL_ALERTS,
   type LocalHootSnapshot,
   type StoredLocalPreferences,
 } from '../storage/hootDb';
 import { AccountSync, type CloudHydrationPayload } from '../supabase/accountSync';
 import { SoundMonitor, type SoundMonitorState } from './soundMonitor';
 
+export const MAX_ACTIVE_ALERTS = 5;
+
 export interface LiveHootAdapterOptions {
   monitor?: SoundMonitor;
   dispatcher?: AlertDispatcher;
   db?: HootDb;
   accountSync?: AccountSync;
+  relay?: DeviceRelay;
   autoInitModel?: boolean;
   scheduleFrame?: (cb: () => void) => number;
   cancelFrame?: (id: number) => void;
@@ -47,9 +70,20 @@ type DirtyField =
   | 'enabledTriggers'
   | 'sensitivityOffsets'
   | 'baseline'
-  | 'customFingerprint'
+  | 'customFingerprints'
   | 'alertsCleared'
-  | 'cloudSyncConsent';
+  | 'cloudSyncConsent'
+  | 'delivery'
+  | 'deliveryOverrides'
+  | 'profiles'
+  | 'activeProfileId'
+  | 'snooze'
+  | 'ignoredYamnetClasses'
+  | 'addedLibrarySounds'
+  | 'accentColor'
+  | 'showLiveHearingPill'
+  | 'historyLimit'
+  | 'relayPreferences';
 
 const EMPTY_SUPPRESSION: SuppressionStatus = {
   active: false,
@@ -59,8 +93,63 @@ const EMPTY_SUPPRESSION: SuppressionStatus = {
   thresholdBoost: 0,
 };
 
+const ACCENT_HEX_MAP: Record<AccentColorId, string> = {
+  amber: '#B45309',
+  indigo: '#4338CA',
+  sage: '#0F766E',
+  coral: '#C2410C',
+  ink: '#1C1917',
+};
+
 function clampSensitivity(value: number): number {
   return Math.max(SENSITIVITY_MIN, Math.min(SENSITIVITY_MAX, Number(value.toFixed(3))));
+}
+
+function parseMinutesOfDay(hhmm: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+export function isWithinQuietHours(quietHours: QuietHoursConfig, now = new Date()): boolean {
+  if (!quietHours.enabled) return false;
+  const startMin = parseMinutesOfDay(quietHours.start);
+  const endMin = parseMinutesOfDay(quietHours.end);
+  if (startMin === null || endMin === null || startMin === endMin) return false;
+
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin < endMin;
+  }
+  // Overnight span e.g. 22:00 -> 07:00
+  return nowMin >= startMin || nowMin < endMin;
+}
+
+export function shouldSuppressAlertForSnooze(
+  snooze: SnoozeState,
+  triggerId: TriggerId,
+  nowMs = Date.now(),
+): boolean {
+  const emergency = isEmergencyTrigger(triggerId);
+
+  if (snooze.untilMs !== null && nowMs < snooze.untilMs) {
+    if (!(emergency && snooze.allowEmergencies)) {
+      return true;
+    }
+  }
+
+  if (isWithinQuietHours(snooze.quietHours, new Date(nowMs))) {
+    if (!(emergency && snooze.quietHours.allowEmergencies)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function getMicRecoveryHint(code: MicErrorCode): string {
@@ -70,7 +159,7 @@ function getMicRecoveryHint(code: MicErrorCode): string {
     case 'no_device':
       return 'Connect a microphone or check your system audio input settings.';
     case 'not_supported':
-      return 'Open Hoot over HTTPS (or localhost) in a modern browser with microphone support.';
+      return 'Open HuliHoot over HTTPS (or localhost) in a modern browser with microphone support.';
     case 'stream_error':
     default:
       return 'Check that no other app has exclusive microphone control, then try again.';
@@ -118,11 +207,28 @@ function createUniqueAlertId(seq: number): string {
   return `sim-${Date.now()}-${seq}`;
 }
 
+function cloneDefaultProfiles(): HootProfile[] {
+  return DEFAULT_PROFILES.map((p) => ({
+    ...p,
+    enabledTriggers: { ...p.enabledTriggers },
+    delivery: { ...p.delivery },
+    ...(p.deliveryOverrides
+      ? {
+          deliveryOverrides: {
+            categories: { ...p.deliveryOverrides.categories },
+            triggers: { ...p.deliveryOverrides.triggers },
+          },
+        }
+      : {}),
+  }));
+}
+
 export class LiveHootAdapter implements HootController {
   private readonly monitor: SoundMonitor;
   private readonly dispatcher: AlertDispatcher;
   private readonly db: HootDb;
   private readonly accountSync: AccountSync;
+  private readonly relay: DeviceRelay;
   private readonly win: Window | null;
   private readonly nav: Navigator | null;
   private readonly scheduleFrameFn: (cb: () => void) => number;
@@ -130,16 +236,31 @@ export class LiveHootAdapter implements HootController {
   private readonly listeners = new Set<() => void>();
   private readonly dirtyFields = new Set<DirtyField>();
   private readonly falseAlarmDeltas = new Map<string, number>();
+  private readonly autoDismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private snapshot: HootSnapshot;
-  private outputMode: OutputMode = 'visual';
+  private delivery: AlertDeliveryConfig = { ...DEFAULT_ALERT_DELIVERY };
+  private deliveryOverrides: DeliveryOverrides = {
+    categories: { ...DEFAULT_DELIVERY_OVERRIDES.categories },
+    triggers: {},
+  };
+  private profiles: HootProfile[] = cloneDefaultProfiles();
+  private activeProfileId = 'everyday';
+  private snooze: SnoozeState = {
+    ...DEFAULT_SNOOZE_STATE,
+    quietHours: { ...DEFAULT_SNOOZE_STATE.quietHours },
+  };
+  private accentColor: AccentColorId = 'amber';
+  private showLiveHearingPill = true;
+  private historyLimit: HistoryLimit = 200;
   private standbyActive = false;
   private wakeLockActive = false;
   private offlineReady = false;
   private isOnline: boolean;
-  private activeAlert: AlertEvent | null = null;
+  private activeAlerts: AlertEvent[] = [];
   private recentAlerts: AlertEvent[] = [];
   private accountState: AccountState;
+  private relayState: RelayState;
 
   private pendingFrameId: number | null = null;
   private pendingFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -148,6 +269,8 @@ export class LiveHootAdapter implements HootController {
   private swControllerBound = false;
   private unsubscribeMonitor: (() => void) | null = null;
   private unsubscribeAlerts: (() => void) | null = null;
+  private unsubscribeRelayState: (() => void) | null = null;
+  private unsubscribeRelayAlerts: (() => void) | null = null;
   private readonly hydrationPromise: Promise<void>;
 
   private readonly handleOnline = (): void => {
@@ -230,21 +353,54 @@ export class LiveHootAdapter implements HootController {
         onRemoteHydrate: (payload) => {
           this.applyRemoteHydration(payload);
         },
+        onUserChange: (userId) => {
+          if (this.disposed) return;
+          void this.relay.setAccountContext(userId);
+        },
+      });
+
+    this.relay =
+      options.relay ??
+      new DeviceRelay({
+        getSupabaseClient: () => this.accountSync.getRealtimeClient(),
       });
 
     this.accountState = this.accountSync.getState();
+    this.relayState = this.relay.getState();
     this.snapshot = this.buildSnapshot();
+
+    this.unsubscribeRelayState = this.relay.subscribe((nextRelay) => {
+      if (this.disposed) return;
+      this.relayState = nextRelay;
+      this.rebuildAndEmitImmediate();
+    });
+
+    this.unsubscribeRelayAlerts = this.relay.onRemoteAlert((remoteAlert) => {
+      this.handleRemoteAlert(remoteAlert);
+    });
 
     let prevMonitorState = this.monitor.getState();
     this.unsubscribeMonitor = this.monitor.subscribe(() => {
       if (this.disposed) return;
       const nextState = this.monitor.getState();
+      const isListeningNow =
+        nextState.status === 'listening' ||
+        nextState.status === 'calibrating' ||
+        nextState.status === 'teaching';
+      const wasListening =
+        prevMonitorState.status === 'listening' ||
+        prevMonitorState.status === 'calibrating' ||
+        prevMonitorState.status === 'teaching';
+      if (isListeningNow !== wasListening) {
+        this.relay.setListening(isListeningNow);
+      }
+
       const discreteChange =
         nextState.status !== prevMonitorState.status ||
         nextState.modelReady !== prevMonitorState.modelReady ||
         nextState.micError !== prevMonitorState.micError ||
         nextState.presetId !== prevMonitorState.presetId ||
-        nextState.customFingerprint !== prevMonitorState.customFingerprint ||
+        nextState.customFingerprints !== prevMonitorState.customFingerprints ||
         nextState.calibration.active !== prevMonitorState.calibration.active ||
         nextState.teach.active !== prevMonitorState.teach.active;
       prevMonitorState = nextState;
@@ -283,6 +439,10 @@ export class LiveHootAdapter implements HootController {
 
   getMonitor(): SoundMonitor {
     return this.monitor;
+  }
+
+  getRelay(): DeviceRelay {
+    return this.relay;
   }
 
   whenHydrated(): Promise<void> {
@@ -328,9 +488,9 @@ export class LiveHootAdapter implements HootController {
       this.rebuildAndEmitImmediate();
     },
 
-    startTeachSound: async (label: string) => {
+    startTeachSound: async (label: string, icon?: string) => {
       if (this.disposed) return;
-      const fp = await this.monitor.startTeachSound(label);
+      const fp = await this.monitor.startTeachSound(label, 2000, icon);
       if (this.disposed) return;
       if (!fp) {
         const state = this.monitor.getState();
@@ -341,17 +501,52 @@ export class LiveHootAdapter implements HootController {
         return;
       }
       if (fp.quality !== 'good') return;
-      this.dirtyFields.add('customFingerprint');
-      await this.db.saveCustomFingerprint(fp);
+      this.dirtyFields.add('customFingerprints');
+      const allFps = this.monitor.getState().customFingerprints;
+      await this.db.saveCustomFingerprints(allFps);
       void this.accountSync.syncCustomFingerprint(fp);
+      this.rebuildAndEmitImmediate();
+    },
+
+    deleteCustomSound: async (id: string) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('customFingerprints');
+      this.monitor.removeCustomSound(id);
+      const allFps = this.monitor.getState().customFingerprints;
+      await this.db.saveCustomFingerprints(allFps);
+      void this.accountSync.deleteCustomFingerprint(id);
+      this.rebuildAndEmitImmediate();
+    },
+
+    renameCustomSound: async (id: string, label: string, icon?: string) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('customFingerprints');
+      const updated = this.monitor.renameCustomSound(id, label, icon);
+      await this.db.saveCustomFingerprints(updated);
+      const target = updated.find((fp) => fp.id === id);
+      if (target) {
+        void this.accountSync.syncCustomFingerprint(target);
+      }
+      this.rebuildAndEmitImmediate();
+    },
+
+    setCustomSoundEnabled: (id: string, enabled: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('customFingerprints');
+      this.dirtyFields.add('enabledTriggers');
+      const updated = this.monitor.setCustomSoundEnabled(id, enabled);
+      void this.db.saveCustomFingerprints(updated);
+      void this.db.savePreferences({ enabledTriggers: { [`custom:${id}`]: enabled } }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
       this.rebuildAndEmitImmediate();
     },
 
     clearCustomSound: async () => {
       if (this.disposed) return;
-      this.dirtyFields.add('customFingerprint');
+      this.dirtyFields.add('customFingerprints');
       this.monitor.clearCustomSound();
-      await this.db.saveCustomFingerprint(null);
+      await this.db.saveCustomFingerprints([]);
       void this.accountSync.syncCustomFingerprint(null);
       this.rebuildAndEmitImmediate();
     },
@@ -373,6 +568,61 @@ export class LiveHootAdapter implements HootController {
       void this.db.savePreferences({ enabledTriggers: { [id]: enabled } }).then((saved) => {
         void this.accountSync.syncPreferences(saved);
       });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setCategoryEnabled: (categoryId: SoundCategoryId, enabled: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('enabledTriggers');
+      const triggers = getTriggersForCategory(categoryId);
+      const patch: Record<string, boolean> = {};
+      for (const def of triggers) {
+        this.monitor.setTriggerEnabled(def.id, enabled);
+        patch[def.id] = enabled;
+      }
+      if (categoryId === 'custom') {
+        for (const fp of this.monitor.getState().customFingerprints) {
+          this.monitor.setCustomSoundEnabled(fp.id, enabled);
+          patch[`custom:${fp.id}`] = enabled;
+        }
+        patch.custom = enabled;
+        this.monitor.setTriggerEnabled('custom', enabled);
+      }
+      void this.db.savePreferences({ enabledTriggers: patch }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    addLibrarySound: (id: ExtraLibraryTriggerId) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('addedLibrarySounds');
+      this.dirtyFields.add('enabledTriggers');
+      const current = this.monitor.getState().addedLibrarySounds;
+      const next = Array.from(new Set([...current, id]));
+      this.monitor.setAddedLibrarySounds(next);
+      this.monitor.setTriggerEnabled(id, true);
+      void this.db
+        .savePreferences({ addedLibrarySounds: next, enabledTriggers: { [id]: true } })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    removeLibrarySound: (id: ExtraLibraryTriggerId) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('addedLibrarySounds');
+      this.dirtyFields.add('enabledTriggers');
+      const current = this.monitor.getState().addedLibrarySounds;
+      const next = current.filter((item) => item !== id);
+      this.monitor.setAddedLibrarySounds(next);
+      this.monitor.setTriggerEnabled(id, false);
+      void this.db
+        .savePreferences({ addedLibrarySounds: next, enabledTriggers: { [id]: false } })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
       this.rebuildAndEmitImmediate();
     },
 
@@ -400,11 +650,98 @@ export class LiveHootAdapter implements HootController {
     setOutputMode: (mode: OutputMode) => {
       if (this.disposed) return;
       this.dirtyFields.add('outputMode');
-      this.outputMode = mode;
-      void this.db.savePreferences({ outputMode: mode }).then((saved) => {
-        void this.accountSync.syncPreferences(saved);
-      });
+      this.dirtyFields.add('delivery');
+      this.delivery = {
+        ...this.delivery,
+        chimeEnabled: mode === 'chime',
+      };
+      void this.db
+        .savePreferences({ outputMode: mode, delivery: this.delivery })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
       this.rebuildAndEmitImmediate();
+    },
+
+    updateDelivery: (patch: Partial<AlertDeliveryConfig>) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('delivery');
+      this.dirtyFields.add('outputMode');
+      this.delivery = { ...this.delivery, ...patch };
+      if (typeof patch.cooldownSec === 'number' && Number.isFinite(patch.cooldownSec)) {
+        this.monitor.setCooldownMs(Math.max(0, patch.cooldownSec * 1000));
+      }
+      const nextOutputMode: OutputMode = this.delivery.chimeEnabled ? 'chime' : 'visual';
+      void this.db
+        .savePreferences({ delivery: this.delivery, outputMode: nextOutputMode })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setCategoryDeliveryOverride: (
+      categoryId: SoundCategoryId,
+      patch: Partial<AlertDeliveryConfig> | null,
+    ) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('deliveryOverrides');
+      const nextCategories = { ...this.deliveryOverrides.categories };
+      if (patch === null) {
+        delete nextCategories[categoryId];
+      } else {
+        nextCategories[categoryId] = { ...(nextCategories[categoryId] ?? {}), ...patch };
+      }
+      this.deliveryOverrides = {
+        ...this.deliveryOverrides,
+        categories: nextCategories,
+      };
+      void this.db
+        .savePreferences({ deliveryOverrides: this.deliveryOverrides })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setTriggerDeliveryOverride: (
+      triggerId: TriggerId,
+      patch: Partial<AlertDeliveryConfig> | null,
+    ) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('deliveryOverrides');
+      const nextTriggers = { ...this.deliveryOverrides.triggers };
+      if (patch === null) {
+        delete nextTriggers[triggerId];
+      } else {
+        nextTriggers[triggerId] = { ...(nextTriggers[triggerId] ?? {}), ...patch };
+      }
+      this.deliveryOverrides = {
+        ...this.deliveryOverrides,
+        triggers: nextTriggers,
+      };
+      void this.db
+        .savePreferences({ deliveryOverrides: this.deliveryOverrides })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    clearDeliveryOverrides: () => {
+      if (this.disposed) return;
+      this.dirtyFields.add('deliveryOverrides');
+      this.deliveryOverrides = { categories: {}, triggers: {} };
+      void this.db
+        .savePreferences({ deliveryOverrides: this.deliveryOverrides })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    testAlertDelivery: (triggerId?: TriggerId) => {
+      this.actions.triggerSimulatedAlert(triggerId ?? 'doorbell');
     },
 
     setStandbyActive: async (active: boolean) => {
@@ -415,11 +752,34 @@ export class LiveHootAdapter implements HootController {
       this.rebuildAndEmitImmediate();
     },
 
-    dismissActiveAlert: () => {
+    dismissAlert: (alertId: string) => {
       if (this.disposed) return;
-      this.activeAlert = null;
+      this.clearAutoDismissTimer(alertId);
+      const nextActive = this.activeAlerts.filter((evt) => evt.id !== alertId);
+      this.activeAlerts = nextActive;
+      if (nextActive.length === 0) {
+        this.dispatcher.dismiss();
+      }
+      this.rebuildAndEmitImmediate();
+    },
+
+    dismissAllAlerts: () => {
+      if (this.disposed) return;
+      this.clearAllAutoDismissTimers();
+      this.activeAlerts = [];
       this.dispatcher.dismiss();
       this.rebuildAndEmitImmediate();
+    },
+
+    dismissActiveAlert: () => {
+      if (this.disposed) return;
+      const head = this.activeAlerts[0];
+      if (head) {
+        this.actions.dismissAlert(head.id);
+      } else {
+        this.dispatcher.dismiss();
+        this.rebuildAndEmitImmediate();
+      }
     },
 
     markFalseAlarm: (alertId: string) => {
@@ -434,9 +794,9 @@ export class LiveHootAdapter implements HootController {
       this.recentAlerts = this.recentAlerts.map((evt) =>
         evt.id === alertId ? { ...evt, markedFalseAlarm: true } : evt,
       );
-      if (this.activeAlert?.id === alertId) {
-        this.activeAlert = { ...this.activeAlert, markedFalseAlarm: true };
-      }
+      this.activeAlerts = this.activeAlerts.map((evt) =>
+        evt.id === alertId ? { ...evt, markedFalseAlarm: true } : evt,
+      );
 
       const nextOffsets = this.monitor.getState().sensitivityOffsets;
       void this.db.setAlertFalseAlarm(alertId, true);
@@ -463,9 +823,9 @@ export class LiveHootAdapter implements HootController {
       this.recentAlerts = this.recentAlerts.map((evt) =>
         evt.id === alertId ? { ...evt, markedFalseAlarm: false } : evt,
       );
-      if (this.activeAlert?.id === alertId) {
-        this.activeAlert = { ...this.activeAlert, markedFalseAlarm: false };
-      }
+      this.activeAlerts = this.activeAlerts.map((evt) =>
+        evt.id === alertId ? { ...evt, markedFalseAlarm: false } : evt,
+      );
 
       const nextOffsets = this.monitor.getState().sensitivityOffsets;
       void this.db.setAlertFalseAlarm(alertId, false);
@@ -479,10 +839,22 @@ export class LiveHootAdapter implements HootController {
       this.rebuildAndEmitImmediate();
     },
 
+    deleteLocalAlert: async (alertId: string) => {
+      if (this.disposed) return;
+      this.clearAutoDismissTimer(alertId);
+      this.activeAlerts = this.activeAlerts.filter((evt) => evt.id !== alertId);
+      this.recentAlerts = this.recentAlerts.filter((evt) => evt.id !== alertId);
+      this.falseAlarmDeltas.delete(alertId);
+      await this.db.deleteLocalAlert(alertId);
+      if (this.disposed) return;
+      this.rebuildAndEmitImmediate();
+    },
+
     clearLocalAlerts: async () => {
       if (this.disposed) return;
       this.dirtyFields.add('alertsCleared');
-      this.activeAlert = null;
+      this.clearAllAutoDismissTimers();
+      this.activeAlerts = [];
       this.recentAlerts = [];
       this.falseAlarmDeltas.clear();
       this.dispatcher.dismiss();
@@ -491,30 +863,240 @@ export class LiveHootAdapter implements HootController {
       this.rebuildAndEmitImmediate();
     },
 
+    setHistoryLimit: (limit: HistoryLimit) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('historyLimit');
+      this.historyLimit = limit;
+      if (this.recentAlerts.length > limit) {
+        this.recentAlerts = this.recentAlerts.slice(0, limit);
+      }
+      void this.db.savePreferences({ historyLimit: limit }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
     triggerSimulatedAlert: (id: TriggerId) => {
       if (this.disposed) return;
       const monitorState = this.monitor.getState();
-      const label =
-        id === 'custom' && monitorState.customFingerprint
-          ? monitorState.customFingerprint.label
-          : TRIGGER_META[id].label;
+      const meta = getTriggerMeta(id, monitorState.customFingerprints);
       const event: AlertEvent = {
         id: createUniqueAlertId(++this.simulatedSeq),
         triggerId: id,
-        label,
+        categoryId: meta.categoryId,
+        label: meta.label,
         timestampMs: Date.now(),
         confidence: 0.9,
         snrDb: 18.5,
         latencyMs: monitorState.liveYamnet?.latencyMs ?? 0,
-        matchedLabel: label,
-        explanation: `${label} (Test Alert)`,
+        matchedLabel: meta.label,
+        explanation: `${meta.label} (Test Alert)`,
         simulated: true,
       };
-      this.activeAlert = event;
-      this.recentAlerts = [event, ...this.recentAlerts].slice(0, MAX_LOCAL_ALERTS);
-      void this.db.saveAlert(event);
-      void this.dispatcher.dispatch(event, { outputMode: this.outputMode });
+      this.enqueueAndDispatchAlert(event, { publishToRelay: true, syncToCloud: false });
+    },
+
+    selectProfile: (profileId: string) => {
+      if (this.disposed) return;
+      const profile = this.profiles.find((p) => p.id === profileId);
+      if (!profile) return;
+
+      this.dirtyFields.add('activeProfileId');
+      this.dirtyFields.add('presetId');
+      this.dirtyFields.add('enabledTriggers');
+      this.dirtyFields.add('delivery');
+      this.dirtyFields.add('outputMode');
+
+      this.activeProfileId = profile.id;
+      this.delivery = { ...profile.delivery };
+      if (profile.deliveryOverrides) {
+        this.dirtyFields.add('deliveryOverrides');
+        this.deliveryOverrides = {
+          categories: { ...profile.deliveryOverrides.categories },
+          triggers: { ...profile.deliveryOverrides.triggers },
+        };
+      }
+
+      this.monitor.setPreset(profile.presetId);
+      this.monitor.setCooldownMs(Math.max(0, profile.delivery.cooldownSec * 1000));
+      for (const [tid, enabled] of Object.entries(profile.enabledTriggers)) {
+        this.monitor.setTriggerEnabled(tid, enabled);
+      }
+
+      void this.db
+        .savePreferences({
+          activeProfileId: profile.id,
+          presetId: profile.presetId,
+          enabledTriggers: profile.enabledTriggers,
+          delivery: this.delivery,
+          deliveryOverrides: this.deliveryOverrides,
+          outputMode: this.delivery.chimeEnabled ? 'chime' : 'visual',
+        })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
       this.rebuildAndEmitImmediate();
+    },
+
+    saveCustomProfile: (profile: Omit<HootProfile, 'builtIn'>) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('profiles');
+      const cleanProfile: HootProfile = {
+        ...profile,
+        builtIn: false,
+        enabledTriggers: { ...profile.enabledTriggers },
+        delivery: { ...profile.delivery },
+      };
+      const exists = this.profiles.some((p) => p.id === cleanProfile.id);
+      this.profiles = exists
+        ? this.profiles.map((p) => (p.id === cleanProfile.id ? cleanProfile : p))
+        : [...this.profiles, cleanProfile];
+      void this.db.savePreferences({ profiles: this.profiles }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    deleteCustomProfile: (profileId: string) => {
+      if (this.disposed) return;
+      const target = this.profiles.find((p) => p.id === profileId);
+      if (!target || target.builtIn) return;
+      this.dirtyFields.add('profiles');
+      this.profiles = this.profiles.filter((p) => p.id !== profileId);
+      if (this.activeProfileId === profileId) {
+        this.activeProfileId = 'everyday';
+      }
+      void this.db
+        .savePreferences({ profiles: this.profiles, activeProfileId: this.activeProfileId })
+        .then((saved) => {
+          void this.accountSync.syncPreferences(saved);
+        });
+      this.rebuildAndEmitImmediate();
+    },
+
+    snoozeFor: (minutes: number, allowEmergencies?: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('snooze');
+      const clampedMinutes = Math.max(1, minutes);
+      this.snooze = {
+        ...this.snooze,
+        untilMs: Date.now() + clampedMinutes * 60_000,
+        allowEmergencies: allowEmergencies ?? this.snooze.allowEmergencies,
+      };
+      void this.db.savePreferences({ snooze: this.snooze });
+      this.rebuildAndEmitImmediate();
+    },
+
+    cancelSnooze: () => {
+      if (this.disposed) return;
+      this.dirtyFields.add('snooze');
+      this.snooze = { ...this.snooze, untilMs: null };
+      void this.db.savePreferences({ snooze: this.snooze });
+      this.rebuildAndEmitImmediate();
+    },
+
+    updateQuietHours: (patch: Partial<QuietHoursConfig>) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('snooze');
+      this.snooze = {
+        ...this.snooze,
+        quietHours: { ...this.snooze.quietHours, ...patch },
+      };
+      void this.db.savePreferences({ snooze: this.snooze });
+      this.rebuildAndEmitImmediate();
+    },
+
+    addIgnoredYamnetClass: (className: string) => {
+      if (this.disposed) return;
+      const trimmed = className.trim();
+      if (!trimmed) return;
+      this.dirtyFields.add('ignoredYamnetClasses');
+      const next = Array.from(new Set([...this.monitor.getState().ignoredYamnetClasses, trimmed]));
+      this.monitor.setIgnoredYamnetClasses(next);
+      void this.db.savePreferences({ ignoredYamnetClasses: next }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    removeIgnoredYamnetClass: (className: string) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('ignoredYamnetClasses');
+      const next = this.monitor.getState().ignoredYamnetClasses.filter((c) => c !== className);
+      this.monitor.setIgnoredYamnetClasses(next);
+      void this.db.savePreferences({ ignoredYamnetClasses: next }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    clearIgnoredYamnetClasses: () => {
+      if (this.disposed) return;
+      this.dirtyFields.add('ignoredYamnetClasses');
+      this.monitor.setIgnoredYamnetClasses([]);
+      void this.db.savePreferences({ ignoredYamnetClasses: [] }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setAccentColor: (accent: AccentColorId) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('accentColor');
+      this.accentColor = accent;
+      void this.db.savePreferences({ accentColor: accent }).then((saved) => {
+        void this.accountSync.syncPreferences(saved);
+      });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setShowLiveHearingPill: (show: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('showLiveHearingPill');
+      this.showLiveHearingPill = show;
+      void this.db.savePreferences({ showLiveHearingPill: show });
+      this.rebuildAndEmitImmediate();
+    },
+
+    setRelayRole: (role: DeviceRole) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('relayPreferences');
+      this.relay.setRole(role);
+      void this.db.savePreferences({ relayPreferences: { role } });
+    },
+
+    setRelayDeviceName: (name: string) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('relayPreferences');
+      this.relay.setDeviceName(name);
+      void this.db.savePreferences({ relayPreferences: { deviceName: name } });
+    },
+
+    setRelayMode: (mode: RelayMode) => {
+      if (this.disposed) return;
+      void this.relay.setMode(mode);
+    },
+
+    createRelayRoom: async () => {
+      if (this.disposed) return '';
+      return this.relay.createRoom();
+    },
+
+    joinRelayRoom: async (code: string) => {
+      if (this.disposed) return;
+      await this.relay.joinRoom(code);
+    },
+
+    leaveRelayRoom: () => {
+      if (this.disposed) return;
+      void this.relay.leaveRoom();
+    },
+
+    setMuteLocalWhileRelaying: (mute: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('relayPreferences');
+      this.relay.setMuteLocalWhileRelaying(mute);
+      void this.db.savePreferences({ relayPreferences: { muteLocalWhileRelaying: mute } });
     },
 
     signInWithEmail: async (email: string, password: string) => {
@@ -568,12 +1150,19 @@ export class LiveHootAdapter implements HootController {
       }
       this.syncAccountSnapshot();
     },
+
+    clearAccountNotice: () => {
+      if (this.disposed) return;
+      this.accountSync.clearNotice();
+      this.syncAccountSnapshot();
+    },
   };
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelScheduledFrame();
+    this.clearAllAutoDismissTimers();
 
     if (this.win) {
       this.win.removeEventListener('online', this.handleOnline);
@@ -595,7 +1184,12 @@ export class LiveHootAdapter implements HootController {
     this.unsubscribeMonitor = null;
     this.unsubscribeAlerts?.();
     this.unsubscribeAlerts = null;
+    this.unsubscribeRelayState?.();
+    this.unsubscribeRelayState = null;
+    this.unsubscribeRelayAlerts?.();
+    this.unsubscribeRelayAlerts = null;
 
+    this.relay.dispose();
     this.dispatcher.dispose();
     this.accountSync.dispose();
     this.db.close();
@@ -621,17 +1215,53 @@ export class LiveHootAdapter implements HootController {
       if (!this.dirtyFields.has('sensitivityOffsets')) {
         monitorPatch.sensitivityOffsets = prefs.sensitivityOffsets;
       }
+      if (!this.dirtyFields.has('addedLibrarySounds')) {
+        monitorPatch.addedLibrarySounds = prefs.addedLibrarySounds;
+      }
+      if (!this.dirtyFields.has('ignoredYamnetClasses')) {
+        monitorPatch.ignoredYamnetClasses = prefs.ignoredYamnetClasses;
+      }
       if (!this.dirtyFields.has('baseline') && prefs.baseline.calibratedAtMs > 0) {
         monitorPatch.baseline = prefs.baseline;
       }
-      if (!this.dirtyFields.has('customFingerprint') && local.customFingerprint) {
-        monitorPatch.customFingerprint = local.customFingerprint;
+      if (!this.dirtyFields.has('customFingerprints') && local.customFingerprints.length > 0) {
+        monitorPatch.customFingerprints = local.customFingerprints;
+      }
+      if (!this.dirtyFields.has('delivery')) {
+        this.delivery = { ...prefs.delivery };
+        monitorPatch.cooldownMs = Math.max(0, prefs.delivery.cooldownSec * 1000);
+      } else if (!this.dirtyFields.has('outputMode')) {
+        this.delivery = { ...this.delivery, chimeEnabled: prefs.outputMode === 'chime' };
       }
       this.monitor.loadPersistedConfig(monitorPatch);
 
-      if (!this.dirtyFields.has('outputMode')) {
-        this.outputMode = prefs.outputMode;
+      if (!this.dirtyFields.has('deliveryOverrides')) {
+        this.deliveryOverrides = prefs.deliveryOverrides;
       }
+      if (!this.dirtyFields.has('profiles')) {
+        this.profiles = prefs.profiles;
+      }
+      if (!this.dirtyFields.has('activeProfileId')) {
+        this.activeProfileId = prefs.activeProfileId;
+      }
+      if (!this.dirtyFields.has('snooze')) {
+        this.snooze = prefs.snooze;
+      }
+      if (!this.dirtyFields.has('accentColor')) {
+        this.accentColor = prefs.accentColor;
+      }
+      if (!this.dirtyFields.has('showLiveHearingPill')) {
+        this.showLiveHearingPill = prefs.showLiveHearingPill;
+      }
+      if (!this.dirtyFields.has('historyLimit')) {
+        this.historyLimit = prefs.historyLimit;
+      }
+      if (!this.dirtyFields.has('relayPreferences') && prefs.updatedAtMs > 0) {
+        this.relay.setDeviceName(prefs.relayPreferences.deviceName);
+        this.relay.setRole(prefs.relayPreferences.role);
+        this.relay.setMuteLocalWhileRelaying(prefs.relayPreferences.muteLocalWhileRelaying);
+      }
+
       if (!this.dirtyFields.has('alertsCleared') && local.recentAlerts.length > 0) {
         const merged = [...this.recentAlerts, ...local.recentAlerts];
         const seen = new Set<string>();
@@ -642,7 +1272,7 @@ export class LiveHootAdapter implements HootController {
             return true;
           })
           .sort((a, b) => b.timestampMs - a.timestampMs)
-          .slice(0, MAX_LOCAL_ALERTS);
+          .slice(0, this.historyLimit);
       }
 
       this.rebuildAndEmitImmediate();
@@ -655,7 +1285,30 @@ export class LiveHootAdapter implements HootController {
 
     await this.accountSync.init();
     if (this.disposed) return;
+    await this.relay.setAccountContext(this.accountSync.getUserId());
     this.syncAccountSnapshot();
+
+    await this.handleUrlDeepLinks();
+  }
+
+  private async handleUrlDeepLinks(): Promise<void> {
+    if (this.disposed || !this.win?.location?.search) return;
+    try {
+      const params = new URLSearchParams(this.win.location.search);
+      const pairParam = params.get('pair');
+      if (pairParam) {
+        const normalized = normalizeRoomCode(pairParam);
+        if (normalized) {
+          await this.relay.joinRoom(normalized);
+        }
+      }
+      const action = params.get('action');
+      if (action === 'standby') {
+        await this.actions.setStandbyActive(true);
+      }
+    } catch {
+      // Ignore malformed search params
+    }
   }
 
   private async checkOfflineReady(): Promise<void> {
@@ -704,9 +1357,30 @@ export class LiveHootAdapter implements HootController {
         monitorPatch.presetId = payload.preferences.presetId;
         dbPatch.presetId = payload.preferences.presetId;
       }
-      if (payload.preferences.outputMode && !this.dirtyFields.has('outputMode')) {
-        this.outputMode = payload.preferences.outputMode;
+      if (payload.preferences.delivery && !this.dirtyFields.has('delivery')) {
+        this.delivery = { ...this.delivery, ...payload.preferences.delivery };
+        monitorPatch.cooldownMs = Math.max(0, this.delivery.cooldownSec * 1000);
+        dbPatch.delivery = this.delivery;
+        dbPatch.outputMode = this.delivery.chimeEnabled ? 'chime' : 'visual';
+      } else if (payload.preferences.outputMode && !this.dirtyFields.has('outputMode')) {
+        this.delivery = {
+          ...this.delivery,
+          chimeEnabled: payload.preferences.outputMode === 'chime',
+        };
         dbPatch.outputMode = payload.preferences.outputMode;
+        dbPatch.delivery = this.delivery;
+      }
+      if (payload.preferences.deliveryOverrides && !this.dirtyFields.has('deliveryOverrides')) {
+        this.deliveryOverrides = payload.preferences.deliveryOverrides;
+        dbPatch.deliveryOverrides = payload.preferences.deliveryOverrides;
+      }
+      if (payload.preferences.profiles && !this.dirtyFields.has('profiles')) {
+        this.profiles = payload.preferences.profiles;
+        dbPatch.profiles = payload.preferences.profiles;
+      }
+      if (payload.preferences.activeProfileId && !this.dirtyFields.has('activeProfileId')) {
+        this.activeProfileId = payload.preferences.activeProfileId;
+        dbPatch.activeProfileId = payload.preferences.activeProfileId;
       }
       if (payload.preferences.enabledTriggers && !this.dirtyFields.has('enabledTriggers')) {
         monitorPatch.enabledTriggers = payload.preferences.enabledTriggers;
@@ -716,11 +1390,33 @@ export class LiveHootAdapter implements HootController {
         monitorPatch.sensitivityOffsets = payload.preferences.sensitivityOffsets;
         dbPatch.sensitivityOffsets = payload.preferences.sensitivityOffsets;
       }
+      if (payload.preferences.ignoredYamnetClasses && !this.dirtyFields.has('ignoredYamnetClasses')) {
+        monitorPatch.ignoredYamnetClasses = payload.preferences.ignoredYamnetClasses;
+        dbPatch.ignoredYamnetClasses = payload.preferences.ignoredYamnetClasses;
+      }
+      if (payload.preferences.addedLibrarySounds && !this.dirtyFields.has('addedLibrarySounds')) {
+        monitorPatch.addedLibrarySounds = payload.preferences.addedLibrarySounds;
+        dbPatch.addedLibrarySounds = payload.preferences.addedLibrarySounds;
+      }
+      if (payload.preferences.accentColor && !this.dirtyFields.has('accentColor')) {
+        this.accentColor = payload.preferences.accentColor;
+        dbPatch.accentColor = payload.preferences.accentColor;
+      }
+      if (payload.preferences.historyLimit && !this.dirtyFields.has('historyLimit')) {
+        this.historyLimit = payload.preferences.historyLimit;
+        dbPatch.historyLimit = payload.preferences.historyLimit;
+      }
     }
 
-    if (payload.customFingerprint && !this.dirtyFields.has('customFingerprint')) {
-      monitorPatch.customFingerprint = payload.customFingerprint;
-      void this.db.saveCustomFingerprint(payload.customFingerprint);
+    const remoteVectors =
+      payload.customFingerprints?.length > 0
+        ? payload.customFingerprints
+        : payload.customFingerprint
+          ? [payload.customFingerprint]
+          : [];
+    if (remoteVectors.length > 0 && !this.dirtyFields.has('customFingerprints')) {
+      monitorPatch.customFingerprints = remoteVectors;
+      void this.db.saveCustomFingerprints(remoteVectors);
     }
 
     this.monitor.loadPersistedConfig(monitorPatch);
@@ -735,7 +1431,7 @@ export class LiveHootAdapter implements HootController {
           return true;
         })
         .sort((a, b) => b.timestampMs - a.timestampMs)
-        .slice(0, MAX_LOCAL_ALERTS);
+        .slice(0, this.historyLimit);
       this.recentAlerts = merged;
     }
 
@@ -744,16 +1440,116 @@ export class LiveHootAdapter implements HootController {
 
   private handleRealAlert(alert: AlertEvent): void {
     if (this.disposed) return;
-    this.activeAlert = alert;
+    if (shouldSuppressAlertForSnooze(this.snooze, alert.triggerId, alert.timestampMs)) {
+      return;
+    }
+    const enriched: AlertEvent = {
+      ...alert,
+      categoryId: alert.categoryId ?? getCategoryForTrigger(alert.triggerId),
+    };
+    this.enqueueAndDispatchAlert(enriched, { publishToRelay: true, syncToCloud: true });
+  }
+
+  private handleRemoteAlert(remoteAlert: AlertEvent): void {
+    if (this.disposed) return;
+    if (shouldSuppressAlertForSnooze(this.snooze, remoteAlert.triggerId)) {
+      return;
+    }
+    const enriched: AlertEvent = {
+      ...remoteAlert,
+      categoryId: remoteAlert.categoryId ?? getCategoryForTrigger(remoteAlert.triggerId),
+      remote: true,
+    };
+    this.enqueueAndDispatchAlert(enriched, { publishToRelay: false, syncToCloud: false });
+  }
+
+  private enqueueAndDispatchAlert(
+    alert: AlertEvent,
+    opts: { publishToRelay: boolean; syncToCloud: boolean },
+  ): void {
+    const resolvedDelivery = resolveDeliveryForAlert(
+      this.delivery,
+      this.deliveryOverrides,
+      alert.triggerId,
+      alert.categoryId,
+    );
+
+    const isRelayActive =
+      this.relayState.status === 'connected' || this.relayState.status === 'local_only';
+    const muteLocal =
+      !alert.remote &&
+      this.relayState.role === 'listener' &&
+      this.relayState.muteLocalWhileRelaying &&
+      isRelayActive;
+
     this.recentAlerts = [
       alert,
       ...this.recentAlerts.filter((evt) => evt.id !== alert.id),
-    ].slice(0, MAX_LOCAL_ALERTS);
+    ].slice(0, this.historyLimit);
 
-    void this.db.saveAlert(alert);
-    void this.dispatcher.dispatch(alert, { outputMode: this.outputMode });
-    void this.accountSync.syncAlert(alert);
+    if (resolvedDelivery.screenCard && !muteLocal) {
+      const deduped = [alert, ...this.activeAlerts.filter((evt) => evt.id !== alert.id)];
+      const evicted = deduped.slice(MAX_ACTIVE_ALERTS);
+      for (const old of evicted) {
+        this.clearAutoDismissTimer(old.id);
+      }
+      this.activeAlerts = deduped.slice(0, MAX_ACTIVE_ALERTS);
+      this.scheduleAutoDismiss(alert.id, resolvedDelivery.autoDismissSec);
+    }
+
+    void this.db.saveAlert(alert, this.historyLimit);
+
+    if (!muteLocal) {
+      void this.dispatcher.dispatch(alert, {
+        ...resolvedDelivery,
+        accentHex: ACCENT_HEX_MAP[this.accentColor],
+      });
+    }
+
+    if (opts.publishToRelay && !alert.remote) {
+      void this.relay.publishAlert(alert);
+    }
+
+    if (opts.syncToCloud && !alert.simulated) {
+      void this.accountSync.syncAlert(alert);
+    }
+
     this.rebuildAndEmitImmediate();
+  }
+
+  private scheduleAutoDismiss(alertId: string, autoDismissSec: number): void {
+    this.clearAutoDismissTimer(alertId);
+    if (!Number.isFinite(autoDismissSec) || autoDismissSec <= 0) return;
+
+    const timerId = setTimeout(() => {
+      this.autoDismissTimers.delete(alertId);
+      if (this.disposed) return;
+      const next = this.activeAlerts.filter((evt) => evt.id !== alertId);
+      if (next.length !== this.activeAlerts.length) {
+        this.activeAlerts = next;
+        if (next.length === 0) {
+          this.dispatcher.dismiss();
+        }
+        this.rebuildAndEmitImmediate();
+      }
+    }, autoDismissSec * 1000);
+
+    this.autoDismissTimers.set(alertId, timerId);
+  }
+
+  private clearAutoDismissTimer(alertId: string): void {
+    const existing = this.autoDismissTimers.get(alertId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.autoDismissTimers.delete(alertId);
+    }
+  }
+
+  private clearAllAutoDismissTimers(): void {
+    for (const timerId of this.autoDismissTimers.values()) {
+      clearTimeout(timerId);
+    }
+    this.autoDismissTimers.clear();
   }
 
   private buildCurrentLocalSnapshot(): LocalHootSnapshot {
@@ -761,15 +1557,31 @@ export class LiveHootAdapter implements HootController {
     const defaults = createDefaultLocalPreferences();
     const preferences: StoredLocalPreferences = {
       presetId: monitorState.presetId ?? defaults.presetId,
-      outputMode: this.outputMode,
+      outputMode: this.delivery.chimeEnabled ? 'chime' : 'visual',
       enabledTriggers: { ...monitorState.enabledTriggers },
       sensitivityOffsets: { ...monitorState.sensitivityOffsets },
       baseline: monitorState.baseline,
       cloudSyncConsent: this.accountState.cloudSyncConsent,
+      delivery: { ...this.delivery },
+      deliveryOverrides: this.deliveryOverrides,
+      profiles: this.profiles,
+      activeProfileId: this.activeProfileId,
+      snooze: this.snooze,
+      ignoredYamnetClasses: [...monitorState.ignoredYamnetClasses],
+      addedLibrarySounds: [...monitorState.addedLibrarySounds],
+      accentColor: this.accentColor,
+      showLiveHearingPill: this.showLiveHearingPill,
+      historyLimit: this.historyLimit,
+      relayPreferences: {
+        deviceName: this.relayState.deviceName,
+        role: this.relayState.role,
+        muteLocalWhileRelaying: this.relayState.muteLocalWhileRelaying,
+      },
       updatedAtMs: Date.now(),
     };
     return {
       preferences,
+      customFingerprints: monitorState.customFingerprints,
       customFingerprint: monitorState.customFingerprint,
       recentAlerts: this.recentAlerts,
     };
@@ -785,17 +1597,30 @@ export class LiveHootAdapter implements HootController {
       isOnline: this.isOnline,
       micError: mapMicError(m.micError),
       presetId: m.presetId,
-      outputMode: this.outputMode,
+      outputMode: this.delivery.chimeEnabled ? 'chime' : 'visual',
       standbyActive: this.standbyActive,
       wakeLockActive: this.wakeLockActive,
       enabledTriggers: m.enabledTriggers,
       sensitivityOffsets: m.sensitivityOffsets,
+      addedLibrarySounds: m.addedLibrarySounds,
+      ignoredYamnetClasses: m.ignoredYamnetClasses,
+      customFingerprints: m.customFingerprints,
       customFingerprint: m.customFingerprint,
       calibration: m.calibration,
       teach: m.teach,
       telemetry: mapTelemetry(m),
-      activeAlert: this.activeAlert,
+      activeAlerts: this.activeAlerts,
+      activeAlert: this.activeAlerts[0] ?? null,
       recentAlerts: this.recentAlerts,
+      historyLimit: this.historyLimit,
+      delivery: this.delivery,
+      deliveryOverrides: this.deliveryOverrides,
+      profiles: this.profiles,
+      activeProfileId: this.activeProfileId,
+      snooze: this.snooze,
+      relay: this.relayState,
+      accentColor: this.accentColor,
+      showLiveHearingPill: this.showLiveHearingPill,
       account: this.accountState,
       isMock: false,
     };

@@ -1,7 +1,8 @@
-import { Download } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { AccountState, HootActions, HootSnapshot } from '../../contracts';
 import { formatTime } from '../copy';
+import { HootIcon } from '../icons/HootIcon';
+import type { LegalTab } from './LegalSheet';
 import { Sheet } from './Sheet';
 
 export interface AccountPrivacySheetProps {
@@ -9,6 +10,7 @@ export interface AccountPrivacySheetProps {
   onClose: () => void;
   snapshot: HootSnapshot;
   actions: HootActions;
+  onOpenLegal?: (tab: LegalTab) => void;
 }
 
 type AuthMode = 'sign_in' | 'sign_up';
@@ -21,9 +23,9 @@ export function describeSync(account: AccountState): string {
     case 'synced':
       return account.lastSyncedAtMs ? `Up to date as of ${formatTime(account.lastSyncedAtMs)}.` : 'Up to date.';
     case 'offline':
-      return 'You are offline. Hoot will catch up when you are back online.';
+      return 'You are offline. HuliHoot will catch up when you are back online.';
     case 'error':
-      return 'Could not save just now. Hoot will try again.';
+      return 'Could not save just now. HuliHoot will try again.';
     default:
       return 'On. Waiting to save your alert history.';
   }
@@ -42,15 +44,28 @@ function downloadText(text: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AccountPrivacySheet({ open, onClose, snapshot, actions }: AccountPrivacySheetProps) {
+export function AccountPrivacySheet({
+  open,
+  onClose,
+  snapshot,
+  actions,
+  onOpenLegal,
+}: AccountPrivacySheetProps) {
   const { account } = snapshot;
   const authenticated = account.status === 'authenticated';
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+
+  useEffect(() => {
+    if (open) {
+      setSessionEpoch((n) => n + 1);
+    }
+  }, [open]);
 
   return (
     <Sheet open={open} onClose={onClose} title="Account and privacy">
       <section className="hoot-sheet-section">
         <p className="m-0">
-          Hoot checks sound on this device. Audio is never recorded or uploaded. An account is optional.
+          HuliHoot checks sound on this device. Audio is never recorded or uploaded. An account is optional.
         </p>
       </section>
 
@@ -58,15 +73,28 @@ export function AccountPrivacySheet({ open, onClose, snapshot, actions }: Accoun
         <h3 id="hoot-account-title" className="hoot-section-title">
           Account
         </h3>
+        {account.noticeMessage ? (
+          <div role="status" className="hoot-callout hoot-callout-notice flex items-start justify-between gap-2">
+            <p className="hoot-small m-0">{account.noticeMessage}</p>
+            <button
+              type="button"
+              className="hoot-icon-btn"
+              aria-label="Dismiss notice"
+              onClick={actions.clearAccountNotice}
+            >
+              <HootIcon name="close" size={16} />
+            </button>
+          </div>
+        ) : null}
         {!account.configured ? (
           <p className="hoot-muted hoot-small m-0">
-            Sync is not set up for this copy of Hoot, so there is nothing to sign in to. Everything stays on this
+            Sync is not set up for this copy of HuliHoot, so there is nothing to sign in to. Everything stays on this
             device.
           </p>
         ) : authenticated ? (
-          <SignedIn account={account} actions={actions} />
+          <SignedIn account={account} actions={actions} onOpenLegal={onOpenLegal} />
         ) : (
-          <AuthForm account={account} actions={actions} />
+          <AuthForm account={account} actions={actions} onOpenLegal={onOpenLegal} />
         )}
       </section>
 
@@ -79,34 +107,81 @@ export function AccountPrivacySheet({ open, onClose, snapshot, actions }: Accoun
             A file with your settings and alert history. It never contains audio.
           </p>
         </div>
-        <ExportButton actions={actions} />
+        <ExportButton key={`export-${sessionEpoch}`} actions={actions} />
         {authenticated ? (
           <>
             <ConfirmAction
+              key={`logs-${sessionEpoch}`}
               label="Delete cloud alert history"
               doneMessage="Cloud alert history deleted."
               onConfirm={actions.deleteCloudLogs}
             />
-            <ConfirmAction label="Delete account" doneMessage="Account deleted." onConfirm={actions.deleteAccount} />
+            <ConfirmAction
+              key={`acct-${sessionEpoch}`}
+              label="Delete account"
+              doneMessage="Account deleted."
+              onConfirm={actions.deleteAccount}
+            />
           </>
         ) : null}
       </section>
 
-      <p className="hoot-muted hoot-small m-0">
-        Hoot helps you notice sounds. It does not replace a smoke, fire or carbon monoxide alarm.
-      </p>
+      <section className="hoot-sheet-section" aria-labelledby="hoot-legal-links-title">
+        <h3 id="hoot-legal-links-title" className="hoot-section-title">
+          Terms, privacy and safety
+        </h3>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-compact"
+            onClick={() => onOpenLegal?.('terms')}
+          >
+            <HootIcon name="document" size={16} style={{ color: 'var(--hoot-accent)' }} />
+            Terms
+          </button>
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-compact"
+            onClick={() => onOpenLegal?.('privacy')}
+          >
+            <HootIcon name="shield" size={16} style={{ color: 'var(--hoot-accent)' }} />
+            Data Privacy
+          </button>
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-compact"
+            onClick={() => onOpenLegal?.('safety')}
+          >
+            <HootIcon name="scale" size={16} style={{ color: 'var(--hoot-accent)' }} />
+            Safety & Licenses
+          </button>
+        </div>
+        <p className="hoot-muted hoot-small m-0">
+          HuliHoot helps you notice sounds. It does not replace a smoke, fire or carbon monoxide alarm.
+        </p>
+      </section>
     </Sheet>
   );
 }
 
-function AuthForm({ account, actions }: { account: AccountState; actions: HootActions }) {
+function AuthForm({
+  account,
+  actions,
+  onOpenLegal,
+}: {
+  account: AccountState;
+  actions: HootActions;
+  onOpenLegal?: (tab: LegalTab) => void;
+}) {
   const [mode, setMode] = useState<AuthMode>('sign_in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const emailId = useId();
   const passwordId = useId();
   const passwordHintId = useId();
+  const termsId = useId();
   const errorId = useId();
   const busy = account.status === 'signing_in';
   const signUp = mode === 'sign_up';
@@ -116,6 +191,10 @@ function AuthForm({ account, actions }: { account: AccountState; actions: HootAc
     event.preventDefault();
     if (!email.trim() || !password) {
       setLocalError('Enter your email and password.');
+      return;
+    }
+    if (signUp && !acceptedTerms) {
+      setLocalError('Please accept the Terms and Privacy Policy to create an account.');
       return;
     }
     setLocalError(null);
@@ -130,7 +209,7 @@ function AuthForm({ account, actions }: { account: AccountState; actions: HootAc
   return (
     <form className="flex flex-col gap-3" onSubmit={submit} noValidate aria-describedby={error ? errorId : undefined}>
       <p className="hoot-muted hoot-small m-0">
-        Sign in to keep your alert history across devices. You can keep using Hoot without one.
+        Sign in to keep your alert history across devices. You can keep using HuliHoot without one.
       </p>
       <div className="hoot-field">
         <label htmlFor={emailId}>Email</label>
@@ -169,6 +248,43 @@ function AuthForm({ account, actions }: { account: AccountState; actions: HootAc
           </p>
         ) : null}
       </div>
+
+      {signUp ? (
+        <label htmlFor={termsId} className="flex cursor-pointer items-start gap-2 hoot-small">
+          <input
+            id={termsId}
+            type="checkbox"
+            checked={acceptedTerms}
+            disabled={busy}
+            onChange={(event) => {
+              setAcceptedTerms(event.target.checked);
+              if (event.target.checked) setLocalError(null);
+            }}
+            style={{ accentColor: 'var(--hoot-accent)', width: 18, height: 18, marginTop: 2, flex: 'none' }}
+          />
+          <span>
+            I accept the{' '}
+            <button
+              type="button"
+              className="hoot-link-btn"
+              style={{ minHeight: 'auto', paddingInline: 0 }}
+              onClick={() => onOpenLegal?.('terms')}
+            >
+              Terms
+            </button>{' '}
+            &amp;{' '}
+            <button
+              type="button"
+              className="hoot-link-btn"
+              style={{ minHeight: 'auto', paddingInline: 0 }}
+              onClick={() => onOpenLegal?.('privacy')}
+            >
+              Privacy Policy
+            </button>
+          </span>
+        </label>
+      ) : null}
+
       {error ? (
         <p id={errorId} role="alert" className="hoot-error-text hoot-small m-0">
           {error}
@@ -192,13 +308,24 @@ function AuthForm({ account, actions }: { account: AccountState; actions: HootAc
   );
 }
 
-function SignedIn({ account, actions }: { account: AccountState; actions: HootActions }) {
+function SignedIn({
+  account,
+  actions,
+  onOpenLegal,
+}: {
+  account: AccountState;
+  actions: HootActions;
+  onOpenLegal?: (tab: LegalTab) => void;
+}) {
   const [signingOut, setSigningOut] = useState(false);
   const [syncPending, setSyncPending] = useState(false);
+  const [syncPolicyAccepted, setSyncPolicyAccepted] = useState(account.cloudSyncConsent);
   const switchId = useId();
   const detailId = useId();
+  const consentId = useId();
 
   const toggleSync = async (enabled: boolean) => {
+    if (enabled && !syncPolicyAccepted) return;
     setSyncPending(true);
     try {
       await actions.setCloudSyncConsent(enabled);
@@ -221,6 +348,40 @@ function SignedIn({ account, actions }: { account: AccountState; actions: HootAc
       <p className="m-0">
         Signed in as <span className="font-semibold">{account.email}</span>
       </p>
+
+      {!account.cloudSyncConsent ? (
+        <label htmlFor={consentId} className="flex cursor-pointer items-start gap-2 hoot-small">
+          <input
+            id={consentId}
+            type="checkbox"
+            checked={syncPolicyAccepted}
+            onChange={(event) => setSyncPolicyAccepted(event.target.checked)}
+            style={{ accentColor: 'var(--hoot-accent)', width: 18, height: 18, marginTop: 2, flex: 'none' }}
+          />
+          <span>
+            I accept the{' '}
+            <button
+              type="button"
+              className="hoot-link-btn"
+              style={{ minHeight: 'auto', paddingInline: 0 }}
+              onClick={() => onOpenLegal?.('terms')}
+            >
+              Terms
+            </button>{' '}
+            &amp;{' '}
+            <button
+              type="button"
+              className="hoot-link-btn"
+              style={{ minHeight: 'auto', paddingInline: 0 }}
+              onClick={() => onOpenLegal?.('privacy')}
+            >
+              Privacy Policy
+            </button>{' '}
+            for optional cloud metadata sync.
+          </span>
+        </label>
+      ) : null}
+
       <div className="hoot-row px-0">
         <div className="hoot-row-text">
           <label htmlFor={switchId} className="hoot-row-title block cursor-pointer">
@@ -237,7 +398,7 @@ function SignedIn({ account, actions }: { account: AccountState; actions: HootAc
             role="switch"
             className="hoot-switch"
             checked={account.cloudSyncConsent}
-            disabled={syncPending}
+            disabled={syncPending || (!account.cloudSyncConsent && !syncPolicyAccepted)}
             aria-describedby={detailId}
             onChange={(event) => void toggleSync(event.target.checked)}
           />
@@ -262,7 +423,7 @@ function ExportButton({ actions }: { actions: HootActions }) {
     setState('working');
     try {
       const json = await actions.exportUserData();
-      downloadText(json, 'hoot-data.json');
+      downloadText(json, 'hulihoot-data.json');
       setState('done');
     } catch {
       setState('error');
@@ -272,11 +433,11 @@ function ExportButton({ actions }: { actions: HootActions }) {
   return (
     <div className="flex flex-col gap-2">
       <button type="button" className="hoot-btn hoot-btn-block" onClick={exportData} disabled={state === 'working'}>
-        <Download size={18} aria-hidden="true" />
+        <HootIcon name="download" size={18} style={{ color: 'var(--hoot-accent)' }} />
         {state === 'working' ? 'Preparing your data' : 'Download my data'}
       </button>
       <p className="hoot-small m-0" aria-live="polite">
-        {state === 'done' ? <span className="hoot-muted">Saved as hoot-data.json.</span> : null}
+        {state === 'done' ? <span className="hoot-muted">Saved as hulihoot-data.json.</span> : null}
         {state === 'error' ? <span className="hoot-error-text">Could not prepare the file. Try again.</span> : null}
       </p>
     </div>
@@ -320,10 +481,10 @@ function ConfirmAction({ label, doneMessage, onConfirm }: ConfirmActionProps) {
         <p id={promptId} className="m-0">
           <span className="font-semibold">{label}?</span> Are you sure? This cannot be undone.
         </p>
-        <div className="flex flex-wrap gap-2">
+        <div className="hoot-alert-actions" style={{ marginBlockStart: 0 }}>
           <button
             type="button"
-            className="hoot-btn hoot-btn-danger flex-1"
+            className="hoot-btn hoot-btn-danger"
             onClick={confirm}
             disabled={state === 'working'}
           >
@@ -332,7 +493,7 @@ function ConfirmAction({ label, doneMessage, onConfirm }: ConfirmActionProps) {
           <button
             ref={cancelRef}
             type="button"
-            className="hoot-btn flex-1"
+            className="hoot-btn"
             disabled={state === 'working'}
             onClick={() => {
               returnFocus.current = true;

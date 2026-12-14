@@ -1,5 +1,60 @@
-export type BuiltInTriggerId = 'knock' | 'doorbell' | 'alarm' | 'attention';
-export type TriggerId = BuiltInTriggerId | 'custom';
+import {
+  BUILT_IN_TRIGGER_IDS,
+  createDefaultEnabledTriggers,
+  createDefaultSensitivityOffsets,
+  DEFAULT_TRIGGER_COOLDOWN_MS,
+  EXTRA_LIBRARY_MAP,
+  EXTRA_YAMNET_LIBRARY,
+  getCategoryForTrigger,
+  getCustomFingerprintIdFromTrigger,
+  getTriggerMeta,
+  getTriggersForCategory,
+  isCustomTriggerId,
+  isEmergencyTrigger,
+  migrateLegacyOffsetMap,
+  migrateLegacyTriggerMap,
+  SOUND_CATEGORIES,
+  SOUND_CATEGORY_MAP,
+  SOUND_DEFINITIONS,
+  TRIGGER_META,
+  type BuiltInTriggerId,
+  type CustomTriggerId,
+  type ExtraLibraryTriggerId,
+  type SoundCategoryId,
+  type SoundCategoryMeta,
+  type SoundDefinition,
+  type TriggerId,
+  type TriggerMeta,
+} from './soundCatalog';
+
+export {
+  BUILT_IN_TRIGGER_IDS,
+  createDefaultEnabledTriggers,
+  createDefaultSensitivityOffsets,
+  DEFAULT_TRIGGER_COOLDOWN_MS,
+  EXTRA_LIBRARY_MAP,
+  EXTRA_YAMNET_LIBRARY,
+  getCategoryForTrigger,
+  getCustomFingerprintIdFromTrigger,
+  getTriggerMeta,
+  getTriggersForCategory,
+  isCustomTriggerId,
+  isEmergencyTrigger,
+  migrateLegacyOffsetMap,
+  migrateLegacyTriggerMap,
+  SOUND_CATEGORIES,
+  SOUND_CATEGORY_MAP,
+  SOUND_DEFINITIONS,
+  TRIGGER_META,
+  type BuiltInTriggerId,
+  type CustomTriggerId,
+  type ExtraLibraryTriggerId,
+  type SoundCategoryId,
+  type SoundCategoryMeta,
+  type SoundDefinition,
+  type TriggerId,
+  type TriggerMeta,
+};
 
 export type EnvironmentPresetId = 'quiet' | 'fan_ac' | 'noisy_cafe';
 
@@ -37,71 +92,6 @@ export const ENVIRONMENT_PRESETS: Record<EnvironmentPresetId, EnvironmentPreset>
   },
 };
 
-export interface TriggerMeta {
-  id: TriggerId;
-  label: string;
-  shortLabel: string;
-  description: string;
-  defaultEnabled: boolean;
-  baseThreshold: number;
-  cooldownMs: number;
-  /** Accent hex verified for high contrast on Braun Daylight light surface */
-  accentHex: string;
-}
-
-export const TRIGGER_META: Record<TriggerId, TriggerMeta> = {
-  knock: {
-    id: 'knock',
-    label: 'Door Knock',
-    shortLabel: 'Knock',
-    description: 'Door knocks, desk taps, and sharp wooden double-pulses.',
-    defaultEnabled: true,
-    baseThreshold: 0.42,
-    cooldownMs: 4000,
-    accentHex: '#B45309',
-  },
-  doorbell: {
-    id: 'doorbell',
-    label: 'Doorbell & Ring',
-    shortLabel: 'Doorbell',
-    description: 'Doorbells, chimes, ding-dong tones, and phone ringtones.',
-    defaultEnabled: true,
-    baseThreshold: 0.4,
-    cooldownMs: 4000,
-    accentHex: '#4338CA',
-  },
-  alarm: {
-    id: 'alarm',
-    label: 'Alarm & Beep',
-    shortLabel: 'Alarm',
-    description: 'Smoke/fire alarms, appliance beeps, timers, and buzzers.',
-    defaultEnabled: true,
-    baseThreshold: 0.35,
-    cooldownMs: 4000,
-    accentHex: '#B91C1C',
-  },
-  attention: {
-    id: 'attention',
-    label: 'Clap / Call',
-    shortLabel: 'Attention',
-    description: 'Opt-in hand claps, finger snaps, whistles, or shouts.',
-    defaultEnabled: false,
-    baseThreshold: 0.45,
-    cooldownMs: 4000,
-    accentHex: '#0F766E',
-  },
-  custom: {
-    id: 'custom',
-    label: 'Custom Sound',
-    shortLabel: 'Custom',
-    description: 'Your local 2-second learned spectral fingerprint (32-band).',
-    defaultEnabled: true,
-    baseThreshold: 0.86,
-    cooldownMs: 4000,
-    accentHex: '#0369A1',
-  },
-};
-
 export interface DspFrameMetrics {
   timestampMs: number;
   /** Overall frame RMS in dBFS (-100 to 0) */
@@ -134,6 +124,10 @@ export interface RoomBaseline {
   frameCount: number;
   floorRmsDb: number;
   bandFloorDb: Float32Array;
+  /** Anchor RMS floor from user calibration — adaptive EMA never drops > 2 dB below this */
+  calibratedFloorRmsDb?: number;
+  /** Anchor per-band floor from user calibration — adaptive EMA never drops > 2 dB below this */
+  calibratedBandFloorDb?: Float32Array;
 }
 
 export type CustomSampleQuality = 'good' | 'too_quiet' | 'too_noisy' | 'too_short';
@@ -148,6 +142,8 @@ export interface CustomFingerprint {
   activeFrameCount: number;
   quality: CustomSampleQuality;
   qualityMessage: string;
+  icon?: string;
+  enabled?: boolean;
 }
 
 export interface YamnetCategoryScore {
@@ -182,6 +178,7 @@ export interface TriggerEvaluation {
 export interface AlertEvent {
   id: string;
   triggerId: TriggerId;
+  categoryId?: SoundCategoryId;
   label: string;
   timestampMs: number;
   confidence: number;
@@ -191,6 +188,8 @@ export interface AlertEvent {
   explanation: string;
   simulated?: boolean;
   markedFalseAlarm?: boolean;
+  sourceDeviceName?: string;
+  remote?: boolean;
 }
 
 export interface FusionDecision {

@@ -11,13 +11,24 @@
   --focus-ring: #161616;
   --on-ink: #ffffff;
 
-  --accent-knock: #9a4a06;
-  --accent-doorbell: #3730a3;
+  /* Unified icon accent default (Owl Amber - light) */
+  --hoot-accent: #b45309;
+  --hoot-accent-soft: #fef3c7;
+  --hoot-accent-on: #ffffff;
+
+  /* Semantic danger / emergency tone */
   --accent-alarm: #b91c1c;
-  --accent-attention: #0f6b63;
-  --accent-custom: #075985;
+  --accent-alarm-soft: #fee2e2;
+  --accent-success: #15803d;
+  --accent-success-soft: #dcfce7;
+
+  /* Legacy aliases pointing to unified accent / danger */
+  --accent-knock: var(--hoot-accent);
+  --accent-doorbell: var(--hoot-accent);
+  --accent-attention: var(--hoot-accent);
+  --accent-custom: var(--hoot-accent);
   --alert-surface: #ffffff;
-  --alert-border: #161616;
+  --alert-border: var(--hoot-accent);
 
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
@@ -43,14 +54,48 @@
   --radius-sheet: calc(var(--radius-panel) + var(--space-2));
 
   --touch-target: 44px;
+  --topbar-height: 64px;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --duration-press: 160ms;
   --duration-fade: 200ms;
-  --duration-drawer: 320ms;
+  --duration-drawer: 280ms;
 }
 
+/* Unified icon accent palettes — Light mode */
+:root[data-accent='amber'] {
+  --hoot-accent: #b45309;
+  --hoot-accent-soft: color-mix(in srgb, #b45309 13%, var(--panel));
+  --hoot-accent-on: #ffffff;
+}
+
+:root[data-accent='indigo'] {
+  --hoot-accent: #4338ca;
+  --hoot-accent-soft: color-mix(in srgb, #4338ca 12%, var(--panel));
+  --hoot-accent-on: #ffffff;
+}
+
+:root[data-accent='sage'] {
+  --hoot-accent: #0f766e;
+  --hoot-accent-soft: color-mix(in srgb, #0f766e 12%, var(--panel));
+  --hoot-accent-on: #ffffff;
+}
+
+:root[data-accent='coral'] {
+  --hoot-accent: #c2410c;
+  --hoot-accent-soft: color-mix(in srgb, #c2410c 12%, var(--panel));
+  --hoot-accent-on: #ffffff;
+}
+
+:root[data-accent='ink'] {
+  --hoot-accent: #161616;
+  --hoot-accent-soft: color-mix(in srgb, #161616 10%, var(--panel));
+  --hoot-accent-on: #ffffff;
+}
+
+/* Dark mode (system preference when data-theme is unset) */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
@@ -63,16 +108,49 @@
     --hairline-strong: #44443f;
     --focus-ring: #ededea;
     --on-ink: #111110;
-    --accent-knock: #f0a35a;
-    --accent-doorbell: #a5b4fc;
-    --accent-alarm: #fca5a5;
-    --accent-attention: #5eead4;
-    --accent-custom: #7dd3fc;
+    --hoot-accent: #f59e0b;
+    --hoot-accent-soft: color-mix(in srgb, #f59e0b 18%, var(--panel));
+    --hoot-accent-on: #111110;
+    --accent-alarm: #f87171;
+    --accent-alarm-soft: color-mix(in srgb, #f87171 18%, var(--panel));
+    --accent-success: #4ade80;
+    --accent-success-soft: color-mix(in srgb, #4ade80 18%, var(--panel));
     --alert-surface: #1b1b19;
-    --alert-border: #ededea;
+    --alert-border: var(--hoot-accent);
+  }
+
+  :root:not([data-theme])[data-accent='amber'] {
+    --hoot-accent: #f59e0b;
+    --hoot-accent-soft: color-mix(in srgb, #f59e0b 18%, var(--panel));
+    --hoot-accent-on: #111110;
+  }
+
+  :root:not([data-theme])[data-accent='indigo'] {
+    --hoot-accent: #818cf8;
+    --hoot-accent-soft: color-mix(in srgb, #818cf8 18%, var(--panel));
+    --hoot-accent-on: #111110;
+  }
+
+  :root:not([data-theme])[data-accent='sage'] {
+    --hoot-accent: #2dd4bf;
+    --hoot-accent-soft: color-mix(in srgb, #2dd4bf 18%, var(--panel));
+    --hoot-accent-on: #111110;
+  }
+
+  :root:not([data-theme])[data-accent='coral'] {
+    --hoot-accent: #fb923c;
+    --hoot-accent-soft: color-mix(in srgb, #fb923c 18%, var(--panel));
+    --hoot-accent-on: #111110;
+  }
+
+  :root:not([data-theme])[data-accent='ink'] {
+    --hoot-accent: #ededea;
+    --hoot-accent-soft: color-mix(in srgb, #ededea 14%, var(--panel));
+    --hoot-accent-on: #111110;
   }
 }
 
+/* Explicit Dark mode */
 :root[data-theme='dark'] {
   color-scheme: dark;
   --canvas: #111110;
@@ -84,41 +162,45 @@
   --hairline-strong: #44443f;
   --focus-ring: #ededea;
   --on-ink: #111110;
-  --accent-knock: #f0a35a;
-  --accent-doorbell: #a5b4fc;
-  --accent-alarm: #fca5a5;
-  --accent-attention: #5eead4;
-  --accent-custom: #7dd3fc;
+  --hoot-accent: #f59e0b;
+  --hoot-accent-soft: color-mix(in srgb, #f59e0b 18%, var(--panel));
+  --hoot-accent-on: #111110;
+  --accent-alarm: #f87171;
+  --accent-alarm-soft: color-mix(in srgb, #f87171 18%, var(--panel));
+  --accent-success: #4ade80;
+  --accent-success-soft: color-mix(in srgb, #4ade80 18%, var(--panel));
   --alert-surface: #1b1b19;
-  --alert-border: #ededea;
+  --alert-border: var(--hoot-accent);
 }
 
-:root[data-theme='high-contrast'] {
-  color-scheme: light;
-  --canvas: #ffffff;
-  --panel: #ffffff;
-  --panel-sunken: #f2f2f2;
-  --ink: #000000;
-  --ink-muted: #1f1f1f;
-  --hairline: #000000;
-  --hairline-strong: #000000;
-  --focus-ring: #000000;
-  --on-ink: #ffffff;
-  --accent-knock: #5c2a00;
-  --accent-doorbell: #1e1b6b;
-  --accent-alarm: #7a0000;
-  --accent-attention: #00413b;
-  --accent-custom: #003452;
-  --alert-surface: #ffffff;
-  --alert-border: #000000;
+:root[data-theme='dark'][data-accent='amber'] {
+  --hoot-accent: #f59e0b;
+  --hoot-accent-soft: color-mix(in srgb, #f59e0b 18%, var(--panel));
+  --hoot-accent-on: #111110;
 }
 
-@media (prefers-contrast: more) {
-  :root:not([data-theme]) {
-    --ink-muted: #1f1f1f;
-    --hairline: #161616;
-    --hairline-strong: #000000;
-  }
+:root[data-theme='dark'][data-accent='indigo'] {
+  --hoot-accent: #818cf8;
+  --hoot-accent-soft: color-mix(in srgb, #818cf8 18%, var(--panel));
+  --hoot-accent-on: #111110;
+}
+
+:root[data-theme='dark'][data-accent='sage'] {
+  --hoot-accent: #2dd4bf;
+  --hoot-accent-soft: color-mix(in srgb, #2dd4bf 18%, var(--panel));
+  --hoot-accent-on: #111110;
+}
+
+:root[data-theme='dark'][data-accent='coral'] {
+  --hoot-accent: #fb923c;
+  --hoot-accent-soft: color-mix(in srgb, #fb923c 18%, var(--panel));
+  --hoot-accent-on: #111110;
+}
+
+:root[data-theme='dark'][data-accent='ink'] {
+  --hoot-accent: #ededea;
+  --hoot-accent-soft: color-mix(in srgb, #ededea 14%, var(--panel));
+  --hoot-accent-on: #111110;
 }
 
 :root[data-standby='true'] {
@@ -133,7 +215,7 @@
   --focus-ring: #ffffff;
   --on-ink: #000000;
   --alert-surface: #000000;
-  --alert-border: #ffffff;
+  --alert-border: var(--hoot-accent);
 }
 
 html:root {
@@ -147,6 +229,7 @@ html {
   font-family: var(--font-sans);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  scroll-padding-block-start: var(--topbar-height);
 }
 
 body {
@@ -162,8 +245,11 @@ h1,
 h2,
 h3,
 h4,
+h5,
+h6,
 label,
-legend {
+legend,
+summary {
   text-transform: none;
   letter-spacing: -0.01em;
   text-wrap: balance;
@@ -189,6 +275,52 @@ data {
   transform: scale(0.97);
 }
 
+/* Roundy / jiggly icon motion */
+.hoot-icon {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  transform-origin: center;
+}
+
+@keyframes hoot-jiggle {
+  0% {
+    transform: scale(1) rotate(0deg);
+  }
+  28% {
+    transform: scale(1.12) rotate(-7deg);
+  }
+  58% {
+    transform: scale(1.06) rotate(6deg);
+  }
+  82% {
+    transform: scale(0.98) rotate(-2deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.hoot-icon-jiggle {
+  transition: transform 220ms var(--ease-spring);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled) .hoot-icon-jiggle,
+  .hoot-icon-jiggle:hover {
+    animation: hoot-jiggle 420ms var(--ease-spring);
+  }
+}
+
+button:active:not(:disabled) .hoot-icon-jiggle {
+  transform: scale(0.9) rotate(-4deg);
+}
+
+.hoot-alert-card .hoot-icon-jiggle,
+.hoot-standby-alert .hoot-icon-jiggle {
+  animation: hoot-jiggle 520ms var(--ease-spring);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-press: 0ms;
@@ -204,7 +336,13 @@ data {
     scroll-behavior: auto !important;
   }
 
-  .hoot-pressable:active {
+  .hoot-pressable:active,
+  button:active:not(:disabled) .hoot-icon-jiggle {
     transform: none;
+  }
+
+  .hoot-icon-jiggle {
+    animation: none !important;
+    transition: none;
   }
 }

@@ -1,6 +1,6 @@
-import { Download } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import '../../styles/standby.css';
+import { HootIcon } from '../icons/HootIcon';
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -88,17 +88,21 @@ export function InstallPrompt() {
       <div className="hoot-panel-body hoot-install">
         <div>
           <h2 id="hoot-install-title" className="hoot-install-title">
-            Install Hoot
+            Install HuliHoot as an app
           </h2>
-          <p className="hoot-muted hoot-small m-0 mt-1">Opens like an app and works offline.</p>
+          <p className="hoot-muted hoot-small m-0 mt-1">
+            Adds HuliHoot's own home-screen icon, standalone window, offline detection, and notification badge.
+          </p>
           {mode.kind === 'ios' ? (
-            <p className="hoot-small m-0 mt-2">To install, tap Share, then Add to Home Screen.</p>
+            <p className="hoot-small m-0 mt-2">
+              To install on iPhone or iPad, tap Share, then Add to Home Screen.
+            </p>
           ) : null}
         </div>
         <div className="hoot-install-actions">
           {mode.kind === 'native' ? (
             <button type="button" className="hoot-btn hoot-btn-primary" onClick={install} disabled={busy}>
-              <Download size={18} aria-hidden="true" />
+              <HootIcon name="download" size={18} />
               Install
             </button>
           ) : null}

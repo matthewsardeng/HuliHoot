@@ -2,13 +2,22 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { DSP_BAND_COUNT } from '../audio/dspEngine';
 import {
   ENVIRONMENT_PRESETS,
+  getCategoryForTrigger,
+  migrateLegacyOffsetMap,
+  migrateLegacyTriggerMap,
   type CustomSampleQuality,
   type EnvironmentPresetId,
+  type SoundCategoryId,
   type TriggerId,
 } from '../audio/types';
 import {
   SENSITIVITY_MAX,
   SENSITIVITY_MIN,
+  type AccentColorId,
+  type AlertDeliveryConfig,
+  type DeliveryOverrides,
+  type HistoryLimit,
+  type HootProfile,
   type OutputMode,
   type SensitivityOffsets,
 } from '../contracts/hootContract';
@@ -27,10 +36,20 @@ export interface CloudPreferencesRecord {
   user_id: string;
   preset_id: EnvironmentPresetId;
   output_mode: OutputMode;
-  enabled_triggers: Record<TriggerId, boolean>;
+  enabled_triggers: Record<string, boolean>;
   sensitivity_offsets: SensitivityOffsets;
   cloud_sync_consent: boolean;
   updated_at: string;
+  // Migration 002 optional v2 columns
+  alert_delivery?: Partial<AlertDeliveryConfig>;
+  delivery_overrides?: DeliveryOverrides;
+  profiles?: HootProfile[];
+  active_profile_id?: string;
+  ignored_classes?: string[];
+  added_library_sounds?: string[];
+  accent_color?: AccentColorId;
+  history_limit?: HistoryLimit;
+  terms_accepted_at?: string | null;
 }
 
 export interface CloudAlertRecord {
@@ -46,6 +65,9 @@ export interface CloudAlertRecord {
   explanation: string;
   simulated: boolean;
   marked_false_alarm: boolean;
+  // Migration 002 optional v2 columns
+  category_id?: SoundCategoryId;
+  source_device_name?: string;
 }
 
 export interface CloudCustomVectorRecord {
@@ -80,18 +102,37 @@ export interface HootSupabaseGateway {
   updateAlertFalseAlarm(userId: string, alertId: string, markedFalseAlarm: boolean): Promise<void>;
   deleteAllAlertLogs(userId: string): Promise<void>;
   fetchCustomVector(userId: string): Promise<CloudCustomVectorRecord | null>;
+  fetchCustomVectors?(userId: string): Promise<CloudCustomVectorRecord[]>;
   upsertCustomVector(record: CloudCustomVectorRecord): Promise<void>;
+  deleteCustomVector?(userId: string, id: string): Promise<void>;
   deleteCustomVectors(userId: string): Promise<void>;
   deleteMyAccount(): Promise<void>;
+  getRealtimeClient?(): SupabaseClient | null;
 }
 
-const VALID_TRIGGERS: readonly TriggerId[] = ['knock', 'doorbell', 'alarm', 'attention', 'custom'];
 const VALID_QUALITIES: ReadonlySet<CustomSampleQuality> = new Set([
   'good',
   'too_quiet',
   'too_noisy',
   'too_short',
 ]);
+const VALID_ACCENTS: ReadonlySet<AccentColorId> = new Set([
+  'amber',
+  'indigo',
+  'sage',
+  'coral',
+  'ink',
+]);
+const VALID_HISTORY_LIMITS: ReadonlySet<HistoryLimit> = new Set([50, 200, 500]);
+const TRIGGER_ID_PATTERN = /^[a-z0-9_:-]{1,80}$/;
+
+const V1_PREFS_SELECT =
+  'user_id, preset_id, output_mode, enabled_triggers, sensitivity_offsets, cloud_sync_consent, updated_at';
+const V2_PREFS_SELECT = `${V1_PREFS_SELECT}, alert_delivery, delivery_overrides, profiles, active_profile_id, ignored_classes, added_library_sounds, accent_color, history_limit, terms_accepted_at`;
+
+const V1_ALERTS_SELECT =
+  'id, user_id, trigger_id, label, detected_at, confidence, snr_db, latency_ms, matched_label, explanation, simulated, marked_false_alarm';
+const V2_ALERTS_SELECT = `${V1_ALERTS_SELECT}, category_id, source_device_name`;
 
 function clampSensitivity(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
@@ -106,8 +147,15 @@ function isOutputMode(value: unknown): value is OutputMode {
   return value === 'visual' || value === 'chime';
 }
 
-function isTriggerId(value: unknown): value is TriggerId {
-  return typeof value === 'string' && (VALID_TRIGGERS as readonly string[]).includes(value);
+function isValidTriggerId(value: unknown): value is TriggerId {
+  return typeof value === 'string' && TRIGGER_ID_PATTERN.test(value);
+}
+
+function isMissingColumnError(error: { message?: string; code?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  const msg = (error.message ?? '').toLowerCase();
+  return msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache'));
 }
 
 export function validateVector32(vector: readonly number[]): number[] {
@@ -149,35 +197,96 @@ export function isSupabaseConfigured(env?: Record<string, string | undefined>): 
   return readSupabaseEnvConfig(env) !== null;
 }
 
+let cachedClientUrl: string | null = null;
+let cachedClient: SupabaseClient | null = null;
+
+/**
+ * Returns a shared SupabaseClient instance when configured (used by both
+ * AccountSync and DeviceRelay for Realtime Broadcast + Presence).
+ */
+export function getHootSupabaseClient(config?: SupabaseEnvConfig | null): SupabaseClient | null {
+  const resolved = config === undefined ? readSupabaseEnvConfig() : config;
+  if (!resolved) return null;
+
+  const cacheKey = `${resolved.url}|${resolved.anonKey}`;
+  if (cachedClient && cachedClientUrl === cacheKey) {
+    return cachedClient;
+  }
+
+  cachedClient = createClient(resolved.url, resolved.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+    },
+  });
+  cachedClientUrl = cacheKey;
+  return cachedClient;
+}
+
 function sanitizePreferencesRow(raw: unknown): CloudPreferencesRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const row = raw as Record<string, unknown>;
   if (typeof row.user_id !== 'string' || !row.user_id) return null;
 
-  const rawTriggers = (row.enabled_triggers ?? {}) as Partial<Record<TriggerId, unknown>>;
-  const rawOffsets = (row.sensitivity_offsets ?? {}) as Partial<Record<TriggerId, unknown>>;
+  const rawTriggers = (row.enabled_triggers ?? {}) as Record<string, unknown>;
+  const cleanTriggers: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(rawTriggers)) {
+    if (typeof v === 'boolean') cleanTriggers[k] = v;
+  }
 
-  return {
+  const rawOffsets = (row.sensitivity_offsets ?? {}) as Record<string, unknown>;
+  const cleanOffsets: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawOffsets)) {
+    if (typeof v === 'number' && Number.isFinite(v)) cleanOffsets[k] = clampSensitivity(v);
+  }
+
+  const record: CloudPreferencesRecord = {
     user_id: row.user_id,
     preset_id: isEnvironmentPresetId(row.preset_id) ? row.preset_id : 'quiet',
     output_mode: isOutputMode(row.output_mode) ? row.output_mode : 'visual',
-    enabled_triggers: {
-      knock: typeof rawTriggers.knock === 'boolean' ? rawTriggers.knock : true,
-      doorbell: typeof rawTriggers.doorbell === 'boolean' ? rawTriggers.doorbell : true,
-      alarm: typeof rawTriggers.alarm === 'boolean' ? rawTriggers.alarm : true,
-      attention: typeof rawTriggers.attention === 'boolean' ? rawTriggers.attention : false,
-      custom: typeof rawTriggers.custom === 'boolean' ? rawTriggers.custom : true,
-    },
-    sensitivity_offsets: {
-      knock: clampSensitivity(rawOffsets.knock),
-      doorbell: clampSensitivity(rawOffsets.doorbell),
-      alarm: clampSensitivity(rawOffsets.alarm),
-      attention: clampSensitivity(rawOffsets.attention),
-      custom: clampSensitivity(rawOffsets.custom),
-    },
+    enabled_triggers: migrateLegacyTriggerMap(cleanTriggers),
+    sensitivity_offsets: migrateLegacyOffsetMap(cleanOffsets),
     cloud_sync_consent: Boolean(row.cloud_sync_consent),
     updated_at: typeof row.updated_at === 'string' ? row.updated_at : new Date().toISOString(),
   };
+
+  if (row.alert_delivery && typeof row.alert_delivery === 'object') {
+    record.alert_delivery = row.alert_delivery as Partial<AlertDeliveryConfig>;
+  }
+  if (row.delivery_overrides && typeof row.delivery_overrides === 'object') {
+    record.delivery_overrides = row.delivery_overrides as DeliveryOverrides;
+  }
+  if (Array.isArray(row.profiles)) {
+    record.profiles = row.profiles as HootProfile[];
+  }
+  if (typeof row.active_profile_id === 'string' && row.active_profile_id) {
+    record.active_profile_id = row.active_profile_id;
+  }
+  if (Array.isArray(row.ignored_classes)) {
+    record.ignored_classes = row.ignored_classes.filter(
+      (c): c is string => typeof c === 'string' && c.length > 0,
+    );
+  }
+  if (Array.isArray(row.added_library_sounds)) {
+    record.added_library_sounds = row.added_library_sounds.filter(
+      (s): s is string => typeof s === 'string' && s.length > 0,
+    );
+  }
+  if (typeof row.accent_color === 'string' && VALID_ACCENTS.has(row.accent_color as AccentColorId)) {
+    record.accent_color = row.accent_color as AccentColorId;
+  }
+  if (
+    typeof row.history_limit === 'number' &&
+    VALID_HISTORY_LIMITS.has(row.history_limit as HistoryLimit)
+  ) {
+    record.history_limit = row.history_limit as HistoryLimit;
+  }
+  if (typeof row.terms_accepted_at === 'string') {
+    record.terms_accepted_at = row.terms_accepted_at;
+  }
+
+  return record;
 }
 
 function sanitizeAlertRow(raw: unknown): CloudAlertRecord | null {
@@ -185,10 +294,11 @@ function sanitizeAlertRow(raw: unknown): CloudAlertRecord | null {
   const row = raw as Record<string, unknown>;
   if (typeof row.id !== 'string' || typeof row.user_id !== 'string') return null;
 
+  const triggerId: TriggerId = isValidTriggerId(row.trigger_id) ? row.trigger_id : 'knock';
   return {
     id: row.id,
     user_id: row.user_id,
-    trigger_id: isTriggerId(row.trigger_id) ? row.trigger_id : 'knock',
+    trigger_id: triggerId,
     label: typeof row.label === 'string' ? row.label : 'Sound Alert',
     detected_at: typeof row.detected_at === 'string' ? row.detected_at : new Date().toISOString(),
     confidence:
@@ -200,6 +310,11 @@ function sanitizeAlertRow(raw: unknown): CloudAlertRecord | null {
     explanation: typeof row.explanation === 'string' ? row.explanation : '',
     simulated: Boolean(row.simulated),
     marked_false_alarm: Boolean(row.marked_false_alarm),
+    category_id:
+      typeof row.category_id === 'string' && row.category_id
+        ? (row.category_id as SoundCategoryId)
+        : getCategoryForTrigger(triggerId),
+    source_device_name: typeof row.source_device_name === 'string' ? row.source_device_name : '',
   };
 }
 
@@ -243,6 +358,10 @@ function sanitizeCustomVectorRow(raw: unknown): CloudCustomVectorRecord | null {
 
 function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
   return {
+    getRealtimeClient(): SupabaseClient {
+      return client;
+    },
+
     async getSession(): Promise<AuthSessionUser | null> {
       const { data, error } = await client.auth.getSession();
       if (error || !data.session?.user) return null;
@@ -283,63 +402,107 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
     },
 
     async fetchPreferences(userId: string): Promise<CloudPreferencesRecord | null> {
-      const { data, error } = await client
+      const v2Res = await client
         .from('user_preferences')
-        .select(
-          'user_id, preset_id, output_mode, enabled_triggers, sensitivity_offsets, cloud_sync_consent, updated_at',
-        )
+        .select(V2_PREFS_SELECT)
         .eq('user_id', userId)
         .maybeSingle();
-      if (error) throw new Error(error.message);
-      return sanitizePreferencesRow(data);
+
+      if (!v2Res.error) {
+        return sanitizePreferencesRow(v2Res.data);
+      }
+      if (!isMissingColumnError(v2Res.error)) {
+        throw new Error(v2Res.error.message);
+      }
+
+      // Graceful fallback when remote DB only has 001 columns
+      const v1Res = await client
+        .from('user_preferences')
+        .select(V1_PREFS_SELECT)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (v1Res.error) throw new Error(v1Res.error.message);
+      return sanitizePreferencesRow(v1Res.data);
     },
 
     async upsertPreferences(record: CloudPreferencesRecord): Promise<void> {
-      const payload: CloudPreferencesRecord = {
+      const v1Payload = {
         user_id: record.user_id,
         preset_id: record.preset_id,
         output_mode: record.output_mode,
-        enabled_triggers: {
-          knock: Boolean(record.enabled_triggers.knock),
-          doorbell: Boolean(record.enabled_triggers.doorbell),
-          alarm: Boolean(record.enabled_triggers.alarm),
-          attention: Boolean(record.enabled_triggers.attention),
-          custom: Boolean(record.enabled_triggers.custom),
-        },
-        sensitivity_offsets: {
-          knock: clampSensitivity(record.sensitivity_offsets.knock),
-          doorbell: clampSensitivity(record.sensitivity_offsets.doorbell),
-          alarm: clampSensitivity(record.sensitivity_offsets.alarm),
-          attention: clampSensitivity(record.sensitivity_offsets.attention),
-          custom: clampSensitivity(record.sensitivity_offsets.custom),
-        },
+        enabled_triggers: { ...record.enabled_triggers },
+        sensitivity_offsets: Object.fromEntries(
+          Object.entries(record.sensitivity_offsets).map(([k, v]) => [k, clampSensitivity(v)]),
+        ),
         cloud_sync_consent: Boolean(record.cloud_sync_consent),
         updated_at: record.updated_at,
       };
+
+      const v2Payload = {
+        ...v1Payload,
+        ...(record.alert_delivery ? { alert_delivery: record.alert_delivery } : {}),
+        ...(record.delivery_overrides ? { delivery_overrides: record.delivery_overrides } : {}),
+        ...(record.profiles ? { profiles: record.profiles } : {}),
+        ...(record.active_profile_id ? { active_profile_id: record.active_profile_id } : {}),
+        ...(record.ignored_classes ? { ignored_classes: record.ignored_classes } : {}),
+        ...(record.added_library_sounds
+          ? { added_library_sounds: record.added_library_sounds }
+          : {}),
+        ...(record.accent_color ? { accent_color: record.accent_color } : {}),
+        ...(record.history_limit ? { history_limit: record.history_limit } : {}),
+        ...(record.terms_accepted_at !== undefined
+          ? { terms_accepted_at: record.terms_accepted_at }
+          : {}),
+      };
+
       const { error } = await client
         .from('user_preferences')
-        .upsert(payload, { onConflict: 'user_id' });
-      if (error) throw new Error(error.message);
+        .upsert(v2Payload, { onConflict: 'user_id' });
+      if (!error) return;
+      if (!isMissingColumnError(error)) {
+        throw new Error(error.message);
+      }
+
+      // Safe fallback to 001 columns
+      const fallback = await client
+        .from('user_preferences')
+        .upsert(v1Payload, { onConflict: 'user_id' });
+      if (fallback.error) throw new Error(fallback.error.message);
     },
 
     async fetchAlertLogs(userId: string, limit: number): Promise<CloudAlertRecord[]> {
-      const { data, error } = await client
+      const v2Res = await client
         .from('alert_logs')
-        .select(
-          'id, user_id, trigger_id, label, detected_at, confidence, snr_db, latency_ms, matched_label, explanation, simulated, marked_false_alarm',
-        )
+        .select(V2_ALERTS_SELECT)
         .eq('user_id', userId)
         .order('detected_at', { ascending: false })
         .limit(limit);
-      if (error) throw new Error(error.message);
-      if (!Array.isArray(data)) return [];
-      return data
+
+      if (!v2Res.error) {
+        if (!Array.isArray(v2Res.data)) return [];
+        return v2Res.data
+          .map((row) => sanitizeAlertRow(row))
+          .filter((row): row is CloudAlertRecord => row !== null);
+      }
+      if (!isMissingColumnError(v2Res.error)) {
+        throw new Error(v2Res.error.message);
+      }
+
+      const v1Res = await client
+        .from('alert_logs')
+        .select(V1_ALERTS_SELECT)
+        .eq('user_id', userId)
+        .order('detected_at', { ascending: false })
+        .limit(limit);
+      if (v1Res.error) throw new Error(v1Res.error.message);
+      if (!Array.isArray(v1Res.data)) return [];
+      return v1Res.data
         .map((row) => sanitizeAlertRow(row))
         .filter((row): row is CloudAlertRecord => row !== null);
     },
 
     async upsertAlertLog(record: CloudAlertRecord): Promise<void> {
-      const payload: CloudAlertRecord = {
+      const v1Payload = {
         id: record.id,
         user_id: record.user_id,
         trigger_id: record.trigger_id,
@@ -353,10 +516,25 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
         simulated: Boolean(record.simulated),
         marked_false_alarm: Boolean(record.marked_false_alarm),
       };
+
+      const v2Payload = {
+        ...v1Payload,
+        category_id: record.category_id ?? getCategoryForTrigger(record.trigger_id),
+        source_device_name: record.source_device_name ?? '',
+      };
+
       const { error } = await client
         .from('alert_logs')
-        .upsert(payload, { onConflict: 'user_id,id' });
-      if (error) throw new Error(error.message);
+        .upsert(v2Payload, { onConflict: 'user_id,id' });
+      if (!error) return;
+      if (!isMissingColumnError(error)) {
+        throw new Error(error.message);
+      }
+
+      const fallback = await client
+        .from('alert_logs')
+        .upsert(v1Payload, { onConflict: 'user_id,id' });
+      if (fallback.error) throw new Error(fallback.error.message);
     },
 
     async updateAlertFalseAlarm(
@@ -378,6 +556,11 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
     },
 
     async fetchCustomVector(userId: string): Promise<CloudCustomVectorRecord | null> {
+      const list = await this.fetchCustomVectors!(userId);
+      return list[0] ?? null;
+    },
+
+    async fetchCustomVectors(userId: string): Promise<CloudCustomVectorRecord[]> {
       const { data, error } = await client
         .from('custom_sound_vectors')
         .select(
@@ -385,10 +568,12 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
         )
         .eq('user_id', userId)
         .order('updated_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .limit(8);
       if (error) throw new Error(error.message);
-      return sanitizeCustomVectorRow(data);
+      if (!Array.isArray(data)) return [];
+      return data
+        .map((row) => sanitizeCustomVectorRow(row))
+        .filter((row): row is CloudCustomVectorRecord => row !== null);
     },
 
     async upsertCustomVector(record: CloudCustomVectorRecord): Promise<void> {
@@ -410,6 +595,15 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
       if (error) throw new Error(error.message);
     },
 
+    async deleteCustomVector(userId: string, id: string): Promise<void> {
+      const { error } = await client
+        .from('custom_sound_vectors')
+        .delete()
+        .eq('user_id', userId)
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+    },
+
     async deleteCustomVectors(userId: string): Promise<void> {
       const { error } = await client
         .from('custom_sound_vectors')
@@ -428,15 +622,7 @@ function createGatewayFromClient(client: SupabaseClient): HootSupabaseGateway {
 export function createHootSupabaseGateway(
   config?: SupabaseEnvConfig | null,
 ): HootSupabaseGateway | null {
-  const resolved = config === undefined ? readSupabaseEnvConfig() : config;
-  if (!resolved) return null;
-
-  const client = createClient(resolved.url, resolved.anonKey, {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: false,
-    },
-  });
+  const client = getHootSupabaseClient(config);
+  if (!client) return null;
   return createGatewayFromClient(client);
 }

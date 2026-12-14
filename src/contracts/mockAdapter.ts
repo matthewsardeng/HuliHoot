@@ -1,20 +1,47 @@
 import {
+  createDefaultEnabledTriggers,
+  createDefaultSensitivityOffsets,
+  DEFAULT_ALERT_DELIVERY,
+  DEFAULT_DELIVERY_OVERRIDES,
+  DEFAULT_PROFILES,
+  DEFAULT_RELAY_STATE,
+  DEFAULT_SNOOZE_STATE,
+  getCategoryForTrigger,
+  getTriggerMeta,
+  getTriggersForCategory,
   SENSITIVITY_MAX,
   SENSITIVITY_MIN,
   SENSITIVITY_STEP,
-  TRIGGER_META,
+  type AccentColorId,
+  type AlertDeliveryConfig,
   type AlertEvent,
   type CustomFingerprint,
+  type DeviceRole,
   type EnvironmentPresetId,
+  type ExtraLibraryTriggerId,
+  type HistoryLimit,
   type HootActions,
   type HootController,
+  type HootProfile,
   type HootSnapshot,
   type OutputMode,
+  type QuietHoursConfig,
+  type RelayMode,
+  type SoundCategoryId,
   type TriggerId,
 } from './hootContract';
 
 function clampSensitivity(value: number): number {
   return Math.max(SENSITIVITY_MIN, Math.min(SENSITIVITY_MAX, Number(value.toFixed(2))));
+}
+
+function generateMockRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
 }
 
 function createInitialSnapshot(): HootSnapshot {
@@ -29,20 +56,11 @@ function createInitialSnapshot(): HootSnapshot {
     outputMode: 'visual',
     standbyActive: false,
     wakeLockActive: false,
-    enabledTriggers: {
-      knock: TRIGGER_META.knock.defaultEnabled,
-      doorbell: TRIGGER_META.doorbell.defaultEnabled,
-      alarm: TRIGGER_META.alarm.defaultEnabled,
-      attention: TRIGGER_META.attention.defaultEnabled,
-      custom: TRIGGER_META.custom.defaultEnabled,
-    },
-    sensitivityOffsets: {
-      knock: 0,
-      doorbell: 0,
-      alarm: 0,
-      attention: 0,
-      custom: 0,
-    },
+    enabledTriggers: createDefaultEnabledTriggers(),
+    sensitivityOffsets: createDefaultSensitivityOffsets(),
+    addedLibrarySounds: [],
+    ignoredYamnetClasses: [],
+    customFingerprints: [],
     customFingerprint: null,
     calibration: {
       active: false,
@@ -74,8 +92,28 @@ function createInitialSnapshot(): HootSnapshot {
       },
       evaluations: null,
     },
+    activeAlerts: [],
     activeAlert: null,
     recentAlerts: [],
+    historyLimit: 200,
+    delivery: { ...DEFAULT_ALERT_DELIVERY },
+    deliveryOverrides: {
+      categories: { ...DEFAULT_DELIVERY_OVERRIDES.categories },
+      triggers: {},
+    },
+    profiles: DEFAULT_PROFILES.map((p) => ({
+      ...p,
+      enabledTriggers: { ...p.enabledTriggers },
+      delivery: { ...p.delivery },
+    })),
+    activeProfileId: 'everyday',
+    snooze: {
+      ...DEFAULT_SNOOZE_STATE,
+      quietHours: { ...DEFAULT_SNOOZE_STATE.quietHours },
+    },
+    relay: { ...DEFAULT_RELAY_STATE, peers: [] },
+    accentColor: 'amber',
+    showLiveHearingPill: true,
     account: {
       configured: true,
       status: 'guest',
@@ -84,6 +122,7 @@ function createInitialSnapshot(): HootSnapshot {
       syncStatus: 'idle',
       lastSyncedAtMs: null,
       errorMessage: null,
+      noticeMessage: null,
     },
     isMock: true,
   };
@@ -140,7 +179,7 @@ export class MockHootAdapter implements HootController {
       }
     },
 
-    startTeachSound: async (label: string) => {
+    startTeachSound: async (label: string, icon?: string) => {
       const cleanLabel = label.trim() || 'Custom sound';
       if (this.snapshot.status === 'idle') {
         await this.actions.arm();
@@ -156,6 +195,8 @@ export class MockHootAdapter implements HootController {
           const fp: CustomFingerprint = {
             id: `mock-fp-${Date.now()}`,
             label: cleanLabel,
+            icon: icon ?? 'sparkles',
+            enabled: true,
             createdAtMs: Date.now(),
             vector: Array.from({ length: 32 }, (_, idx) => (idx === 14 ? 0.85 : 0.08)),
             peakSnrDb: 22.4,
@@ -163,9 +204,15 @@ export class MockHootAdapter implements HootController {
             quality: 'good',
             qualityMessage: 'Clear sound captured.',
           };
+          const nextList = [fp, ...this.snapshot.customFingerprints].slice(0, 8);
           this.patch({
             status: 'listening',
-            customFingerprint: fp,
+            customFingerprints: nextList,
+            customFingerprint: nextList[0] ?? null,
+            enabledTriggers: {
+              ...this.snapshot.enabledTriggers,
+              [`custom:${fp.id}`]: true,
+            },
             teach: { active: false, progress: 1, label: cleanLabel, lastResult: fp },
           });
         } else {
@@ -176,8 +223,46 @@ export class MockHootAdapter implements HootController {
       }
     },
 
+    deleteCustomSound: async (id: string) => {
+      const nextList = this.snapshot.customFingerprints.filter((fp) => fp.id !== id);
+      const nextEnabled = { ...this.snapshot.enabledTriggers };
+      delete nextEnabled[`custom:${id}`];
+      this.patch({
+        customFingerprints: nextList,
+        customFingerprint: nextList[0] ?? null,
+        enabledTriggers: nextEnabled,
+      });
+    },
+
+    renameCustomSound: async (id: string, label: string, icon?: string) => {
+      const clean = label.trim();
+      if (!clean) return;
+      const nextList = this.snapshot.customFingerprints.map((fp) =>
+        fp.id === id ? { ...fp, label: clean, icon: icon ?? fp.icon } : fp,
+      );
+      this.patch({
+        customFingerprints: nextList,
+        customFingerprint: nextList[0] ?? null,
+      });
+    },
+
+    setCustomSoundEnabled: (id: string, enabled: boolean) => {
+      const nextList = this.snapshot.customFingerprints.map((fp) =>
+        fp.id === id ? { ...fp, enabled } : fp,
+      );
+      this.patch({
+        customFingerprints: nextList,
+        customFingerprint: nextList[0] ?? null,
+        enabledTriggers: {
+          ...this.snapshot.enabledTriggers,
+          [`custom:${id}`]: enabled,
+        },
+      });
+    },
+
     clearCustomSound: async () => {
       this.patch({
+        customFingerprints: [],
         customFingerprint: null,
         teach: { active: false, progress: 0, label: '', lastResult: null },
       });
@@ -190,6 +275,48 @@ export class MockHootAdapter implements HootController {
     setTriggerEnabled: (id: TriggerId, enabled: boolean) => {
       this.patch({
         enabledTriggers: { ...this.snapshot.enabledTriggers, [id]: enabled },
+      });
+    },
+
+    setCategoryEnabled: (categoryId: SoundCategoryId, enabled: boolean) => {
+      const next = { ...this.snapshot.enabledTriggers };
+      if (categoryId === 'custom') {
+        next.custom = enabled;
+        const nextFps = this.snapshot.customFingerprints.map((fp) => {
+          next[`custom:${fp.id}`] = enabled;
+          return { ...fp, enabled };
+        });
+        this.patch({
+          enabledTriggers: next,
+          customFingerprints: nextFps,
+          customFingerprint: nextFps[0] ?? null,
+        });
+        return;
+      }
+      const defs = getTriggersForCategory(categoryId);
+      for (const def of defs) {
+        if (categoryId === 'library' && !this.snapshot.addedLibrarySounds.includes(def.id)) {
+          continue;
+        }
+        next[def.id] = enabled;
+      }
+      this.patch({ enabledTriggers: next });
+    },
+
+    addLibrarySound: (id: ExtraLibraryTriggerId) => {
+      if (this.snapshot.addedLibrarySounds.includes(id)) return;
+      this.patch({
+        addedLibrarySounds: [...this.snapshot.addedLibrarySounds, id],
+        enabledTriggers: { ...this.snapshot.enabledTriggers, [id]: true },
+      });
+    },
+
+    removeLibrarySound: (id: ExtraLibraryTriggerId) => {
+      const nextEnabled = { ...this.snapshot.enabledTriggers };
+      delete nextEnabled[id];
+      this.patch({
+        addedLibrarySounds: this.snapshot.addedLibrarySounds.filter((x) => x !== id),
+        enabledTriggers: nextEnabled,
       });
     },
 
@@ -210,20 +337,96 @@ export class MockHootAdapter implements HootController {
         return;
       }
       this.patch({
-        sensitivityOffsets: { knock: 0, doorbell: 0, alarm: 0, attention: 0, custom: 0 },
+        sensitivityOffsets: createDefaultSensitivityOffsets(),
       });
     },
 
     setOutputMode: (outputMode: OutputMode) => {
-      this.patch({ outputMode });
+      this.patch({
+        outputMode,
+        delivery: {
+          ...this.snapshot.delivery,
+          chimeEnabled: outputMode === 'chime',
+        },
+      });
+    },
+
+    updateDelivery: (patch: Partial<AlertDeliveryConfig>) => {
+      const next = { ...this.snapshot.delivery, ...patch };
+      this.patch({
+        delivery: next,
+        outputMode: next.chimeEnabled ? 'chime' : 'visual',
+      });
+    },
+
+    setCategoryDeliveryOverride: (
+      categoryId: SoundCategoryId,
+      patch: Partial<AlertDeliveryConfig> | null,
+    ) => {
+      const nextCategories = { ...this.snapshot.deliveryOverrides.categories };
+      if (patch === null) {
+        delete nextCategories[categoryId];
+      } else {
+        nextCategories[categoryId] = { ...(nextCategories[categoryId] ?? {}), ...patch };
+      }
+      this.patch({
+        deliveryOverrides: {
+          ...this.snapshot.deliveryOverrides,
+          categories: nextCategories,
+        },
+      });
+    },
+
+    setTriggerDeliveryOverride: (
+      triggerId: TriggerId,
+      patch: Partial<AlertDeliveryConfig> | null,
+    ) => {
+      const nextTriggers = { ...this.snapshot.deliveryOverrides.triggers };
+      if (patch === null) {
+        delete nextTriggers[triggerId];
+      } else {
+        nextTriggers[triggerId] = { ...(nextTriggers[triggerId] ?? {}), ...patch };
+      }
+      this.patch({
+        deliveryOverrides: {
+          ...this.snapshot.deliveryOverrides,
+          triggers: nextTriggers,
+        },
+      });
+    },
+
+    clearDeliveryOverrides: () => {
+      this.patch({
+        deliveryOverrides: { categories: {}, triggers: {} },
+      });
+    },
+
+    testAlertDelivery: (triggerId?: TriggerId) => {
+      this.actions.triggerSimulatedAlert(triggerId ?? 'doorbell');
     },
 
     setStandbyActive: async (standbyActive: boolean) => {
       this.patch({ standbyActive, wakeLockActive: standbyActive });
     },
 
+    dismissAlert: (alertId: string) => {
+      const next = this.snapshot.activeAlerts.filter((a) => a.id !== alertId);
+      this.patch({
+        activeAlerts: next,
+        activeAlert: next[0] ?? null,
+      });
+    },
+
+    dismissAllAlerts: () => {
+      this.patch({ activeAlerts: [], activeAlert: null });
+    },
+
     dismissActiveAlert: () => {
-      this.patch({ activeAlert: null });
+      const next = this.snapshot.activeAlerts.slice(1);
+      this.patch({
+        activeAlerts: next,
+        activeAlert: next[0] ?? null,
+      });
     },
 
     markFalseAlarm: (alertId: string) => {
@@ -232,16 +435,17 @@ export class MockHootAdapter implements HootController {
       const nextOffset = clampSensitivity(
         (this.snapshot.sensitivityOffsets[target.triggerId] ?? 0) + SENSITIVITY_STEP,
       );
-      const updated = this.snapshot.recentAlerts.map((evt) =>
+      const updatedRecent = this.snapshot.recentAlerts.map((evt) =>
+        evt.id === alertId ? { ...evt, markedFalseAlarm: true } : evt,
+      );
+      const updatedActive = this.snapshot.activeAlerts.map((evt) =>
         evt.id === alertId ? { ...evt, markedFalseAlarm: true } : evt,
       );
       this.patch({
         sensitivityOffsets: { ...this.snapshot.sensitivityOffsets, [target.triggerId]: nextOffset },
-        recentAlerts: updated,
-        activeAlert:
-          this.snapshot.activeAlert?.id === alertId
-            ? { ...this.snapshot.activeAlert, markedFalseAlarm: true }
-            : this.snapshot.activeAlert,
+        recentAlerts: updatedRecent,
+        activeAlerts: updatedActive,
+        activeAlert: updatedActive[0] ?? null,
       });
     },
 
@@ -251,33 +455,50 @@ export class MockHootAdapter implements HootController {
       const nextOffset = clampSensitivity(
         (this.snapshot.sensitivityOffsets[target.triggerId] ?? 0) - SENSITIVITY_STEP,
       );
-      const updated = this.snapshot.recentAlerts.map((evt) =>
+      const updatedRecent = this.snapshot.recentAlerts.map((evt) =>
+        evt.id === alertId ? { ...evt, markedFalseAlarm: false } : evt,
+      );
+      const updatedActive = this.snapshot.activeAlerts.map((evt) =>
         evt.id === alertId ? { ...evt, markedFalseAlarm: false } : evt,
       );
       this.patch({
         sensitivityOffsets: { ...this.snapshot.sensitivityOffsets, [target.triggerId]: nextOffset },
-        recentAlerts: updated,
-        activeAlert:
-          this.snapshot.activeAlert?.id === alertId
-            ? { ...this.snapshot.activeAlert, markedFalseAlarm: false }
-            : this.snapshot.activeAlert,
+        recentAlerts: updatedRecent,
+        activeAlerts: updatedActive,
+        activeAlert: updatedActive[0] ?? null,
+      });
+    },
+
+    deleteLocalAlert: async (alertId: string) => {
+      const nextRecent = this.snapshot.recentAlerts.filter((evt) => evt.id !== alertId);
+      const nextActive = this.snapshot.activeAlerts.filter((evt) => evt.id !== alertId);
+      this.patch({
+        recentAlerts: nextRecent,
+        activeAlerts: nextActive,
+        activeAlert: nextActive[0] ?? null,
       });
     },
 
     clearLocalAlerts: async () => {
-      this.patch({ recentAlerts: [], activeAlert: null });
+      this.patch({ recentAlerts: [], activeAlerts: [], activeAlert: null });
+    },
+
+    setHistoryLimit: (historyLimit: HistoryLimit) => {
+      this.patch({
+        historyLimit,
+        recentAlerts: this.snapshot.recentAlerts.slice(0, historyLimit),
+      });
     },
 
     triggerSimulatedAlert: (id: TriggerId) => {
       this.eventSeq += 1;
       const now = Date.now();
-      const label =
-        id === 'custom' && this.snapshot.customFingerprint
-          ? this.snapshot.customFingerprint.label
-          : TRIGGER_META[id].label;
+      const meta = getTriggerMeta(id, this.snapshot.customFingerprints);
+      const label = meta.label;
       const event: AlertEvent = {
         id: `mock-evt-${now}-${this.eventSeq}`,
         triggerId: id,
+        categoryId: getCategoryForTrigger(id),
         label,
         timestampMs: now,
         confidence: 0.88,
@@ -287,15 +508,192 @@ export class MockHootAdapter implements HootController {
         explanation: `${label} • +19 dB above room floor • 88%`,
         simulated: true,
       };
+      const nextActive = [event, ...this.snapshot.activeAlerts].slice(0, 5);
       this.patch({
-        activeAlert: event,
-        recentAlerts: [event, ...this.snapshot.recentAlerts].slice(0, 30),
+        activeAlerts: nextActive,
+        activeAlert: nextActive[0] ?? null,
+        recentAlerts: [event, ...this.snapshot.recentAlerts].slice(0, this.snapshot.historyLimit),
+      });
+    },
+
+    selectProfile: (profileId: string) => {
+      const profile = this.snapshot.profiles.find((p) => p.id === profileId);
+      if (!profile) return;
+      this.patch({
+        activeProfileId: profile.id,
+        presetId: profile.presetId,
+        enabledTriggers: { ...profile.enabledTriggers },
+        delivery: { ...profile.delivery },
+        outputMode: profile.delivery.chimeEnabled ? 'chime' : 'visual',
+        deliveryOverrides: profile.deliveryOverrides
+          ? {
+              categories: { ...profile.deliveryOverrides.categories },
+              triggers: { ...profile.deliveryOverrides.triggers },
+            }
+          : this.snapshot.deliveryOverrides,
+      });
+    },
+
+    saveCustomProfile: (profile: Omit<HootProfile, 'builtIn'>) => {
+      const existingIdx = this.snapshot.profiles.findIndex((p) => p.id === profile.id);
+      const nextProfile: HootProfile = { ...profile, builtIn: false };
+      const nextProfiles =
+        existingIdx >= 0
+          ? this.snapshot.profiles.map((p, idx) => (idx === existingIdx ? nextProfile : p))
+          : [...this.snapshot.profiles, nextProfile];
+      this.patch({
+        profiles: nextProfiles,
+        activeProfileId: nextProfile.id,
+      });
+    },
+
+    deleteCustomProfile: (profileId: string) => {
+      const target = this.snapshot.profiles.find((p) => p.id === profileId);
+      if (!target || target.builtIn) return;
+      const nextProfiles = this.snapshot.profiles.filter((p) => p.id !== profileId);
+      this.patch({
+        profiles: nextProfiles,
+        activeProfileId:
+          this.snapshot.activeProfileId === profileId ? 'everyday' : this.snapshot.activeProfileId,
+      });
+    },
+
+    snoozeFor: (minutes: number, allowEmergencies = true) => {
+      const untilMs = minutes > 0 ? Date.now() + minutes * 60_000 : null;
+      this.patch({
+        snooze: {
+          ...this.snapshot.snooze,
+          untilMs,
+          allowEmergencies,
+        },
+      });
+    },
+
+    cancelSnooze: () => {
+      this.patch({
+        snooze: {
+          ...this.snapshot.snooze,
+          untilMs: null,
+        },
+      });
+    },
+
+    updateQuietHours: (patch: Partial<QuietHoursConfig>) => {
+      this.patch({
+        snooze: {
+          ...this.snapshot.snooze,
+          quietHours: {
+            ...this.snapshot.snooze.quietHours,
+            ...patch,
+          },
+        },
+      });
+    },
+
+    addIgnoredYamnetClass: (className: string) => {
+      const clean = className.trim();
+      if (!clean || this.snapshot.ignoredYamnetClasses.includes(clean)) return;
+      this.patch({
+        ignoredYamnetClasses: [...this.snapshot.ignoredYamnetClasses, clean],
+      });
+    },
+
+    removeIgnoredYamnetClass: (className: string) => {
+      this.patch({
+        ignoredYamnetClasses: this.snapshot.ignoredYamnetClasses.filter((c) => c !== className),
+      });
+    },
+
+    clearIgnoredYamnetClasses: () => {
+      this.patch({ ignoredYamnetClasses: [] });
+    },
+
+    setAccentColor: (accentColor: AccentColorId) => {
+      this.patch({ accentColor });
+    },
+
+    setShowLiveHearingPill: (showLiveHearingPill: boolean) => {
+      this.patch({ showLiveHearingPill });
+    },
+
+    setRelayRole: (role: DeviceRole) => {
+      this.patch({
+        relay: { ...this.snapshot.relay, role },
+      });
+    },
+
+    setRelayDeviceName: (deviceName: string) => {
+      const clean = deviceName.trim() || 'This Device';
+      this.patch({
+        relay: { ...this.snapshot.relay, deviceName: clean },
+      });
+    },
+
+    setRelayMode: (mode: RelayMode) => {
+      this.patch({
+        relay: {
+          ...this.snapshot.relay,
+          mode,
+          status: mode === 'off' ? 'disconnected' : 'local_only',
+          errorMessage: null,
+        },
+      });
+    },
+
+    createRelayRoom: async () => {
+      const roomCode = generateMockRoomCode();
+      this.patch({
+        relay: {
+          ...this.snapshot.relay,
+          mode: 'room',
+          roomCode,
+          status: 'connected',
+          errorMessage: null,
+        },
+      });
+      return roomCode;
+    },
+
+    joinRelayRoom: async (code: string) => {
+      const normalized = code.trim().toUpperCase();
+      this.patch({
+        relay: {
+          ...this.snapshot.relay,
+          mode: 'room',
+          roomCode: normalized || null,
+          status: normalized ? 'connected' : 'error',
+          errorMessage: normalized ? null : 'Enter a valid room code.',
+        },
+      });
+    },
+
+    leaveRelayRoom: () => {
+      this.patch({
+        relay: {
+          ...this.snapshot.relay,
+          mode: 'off',
+          roomCode: null,
+          status: 'disconnected',
+          peers: [],
+          errorMessage: null,
+        },
+      });
+    },
+
+    setMuteLocalWhileRelaying: (muteLocalWhileRelaying: boolean) => {
+      this.patch({
+        relay: { ...this.snapshot.relay, muteLocalWhileRelaying },
       });
     },
 
     signInWithEmail: async (email: string) => {
       this.patch({
-        account: { ...this.snapshot.account, status: 'signing_in', errorMessage: null },
+        account: {
+          ...this.snapshot.account,
+          status: 'signing_in',
+          errorMessage: null,
+          noticeMessage: null,
+        },
       });
       await this.delay(250);
       this.patch({
@@ -321,6 +719,7 @@ export class MockHootAdapter implements HootController {
           cloudSyncConsent: false,
           syncStatus: 'idle',
           errorMessage: null,
+          noticeMessage: null,
         },
       });
     },
@@ -342,8 +741,14 @@ export class MockHootAdapter implements HootController {
           exportedAt: new Date().toISOString(),
           note: 'Metadata only — no raw audio is ever recorded or stored.',
           presetId: this.snapshot.presetId,
+          enabledTriggers: this.snapshot.enabledTriggers,
           sensitivityOffsets: this.snapshot.sensitivityOffsets,
-          customVector: this.snapshot.customFingerprint,
+          addedLibrarySounds: this.snapshot.addedLibrarySounds,
+          ignoredYamnetClasses: this.snapshot.ignoredYamnetClasses,
+          customFingerprints: this.snapshot.customFingerprints,
+          delivery: this.snapshot.delivery,
+          deliveryOverrides: this.snapshot.deliveryOverrides,
+          activeProfileId: this.snapshot.activeProfileId,
           recentAlerts: this.snapshot.recentAlerts,
         },
         null,
@@ -353,6 +758,7 @@ export class MockHootAdapter implements HootController {
     deleteCloudLogs: async () => {
       this.patch({
         recentAlerts: [],
+        activeAlerts: [],
         activeAlert: null,
         account: { ...this.snapshot.account, lastSyncedAtMs: Date.now() },
       });
@@ -361,6 +767,12 @@ export class MockHootAdapter implements HootController {
     deleteAccount: async () => {
       await this.actions.clearLocalAlerts();
       await this.actions.signOut();
+    },
+
+    clearAccountNotice: () => {
+      this.patch({
+        account: { ...this.snapshot.account, noticeMessage: null },
+      });
     },
   };
 

@@ -9,6 +9,7 @@ import {
 } from '../audio/dspEngine';
 import {
   HybridFusionEngine,
+  MAX_CUSTOM_FINGERPRINTS,
   SELF_MUTE_DURATION_MS,
   type FusionConfig,
 } from '../audio/fusionEngine';
@@ -56,15 +57,21 @@ export type WorkerInboundMessage =
       config?: Partial<FusionConfig>;
       baseline?: RoomBaseline;
       customFingerprint?: CustomFingerprint | null;
+      customFingerprints?: CustomFingerprint[];
     }
   | { type: 'pcm'; samples: Float32Array; sampleRate: number; timestampMs: number }
   | { type: 'resetSession' }
   | { type: 'startCalibration'; durationMs: number }
   | { type: 'cancelCalibration' }
-  | { type: 'startTeach'; label: string; durationMs: number }
+  | { type: 'startTeach'; label: string; durationMs: number; icon?: string }
   | { type: 'cancelTeach' }
   | { type: 'clearCustomSound' }
+  | { type: 'removeCustomSound'; id: string }
   | { type: 'setCustomFingerprint'; fingerprint: CustomFingerprint | null }
+  | { type: 'setCustomFingerprints'; fingerprints: CustomFingerprint[] }
+  | { type: 'setAddedLibrarySounds'; ids: string[] }
+  | { type: 'setIgnoredYamnetClasses'; classes: string[] }
+  | { type: 'setCooldownMs'; cooldownMs: number }
   | { type: 'setBaseline'; baseline: RoomBaseline }
   | { type: 'setPreset'; presetId: EnvironmentPresetId }
   | { type: 'setTriggerEnabled'; triggerId: TriggerId; enabled: boolean }
@@ -105,6 +112,19 @@ interface CaptureBufferState {
 
 interface TeachBufferState extends CaptureBufferState {
   label: string;
+  icon?: string;
+}
+
+function upsertFingerprintList(
+  current: readonly CustomFingerprint[],
+  fp: CustomFingerprint,
+): CustomFingerprint[] {
+  const withoutSame = current.filter((item) => item.id !== fp.id);
+  const next = [...withoutSame, fp];
+  if (next.length > MAX_CUSTOM_FINGERPRINTS) {
+    return next.slice(next.length - MAX_CUSTOM_FINGERPRINTS);
+  }
+  return next;
 }
 
 /**
@@ -117,7 +137,7 @@ export class AudioEngineCore {
   private readonly fusion: HybridFusionEngine;
   private readonly dspWindow = new DspWindowTracker(975);
   private baseline: RoomBaseline;
-  private customFingerprint: CustomFingerprint | null = null;
+  private customFingerprints: CustomFingerprint[] = [];
   private dspDoublePulsePending = false;
   private lastYamnet: YamnetFrame | null = null;
   private lastDecision: FusionDecision | null = null;
@@ -132,19 +152,25 @@ export class AudioEngineCore {
       initialConfig?: Partial<FusionConfig>;
       initialBaseline?: RoomBaseline;
       initialCustomFingerprint?: CustomFingerprint | null;
+      initialCustomFingerprints?: CustomFingerprint[];
     },
   ) {
     this.sink = sink;
     this.yamnet = options?.yamnet ?? new YamnetRunner();
     this.fusion = new HybridFusionEngine(options?.initialConfig);
     this.baseline = options?.initialBaseline ?? createDefaultBaseline(-65);
-    this.customFingerprint = options?.initialCustomFingerprint ?? null;
+    if (options?.initialCustomFingerprints && options.initialCustomFingerprints.length > 0) {
+      this.customFingerprints = options.initialCustomFingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS);
+    } else if (options?.initialCustomFingerprint) {
+      this.customFingerprints = [options.initialCustomFingerprint];
+    }
   }
 
   async init(params?: {
     config?: Partial<FusionConfig>;
     baseline?: RoomBaseline;
     customFingerprint?: CustomFingerprint | null;
+    customFingerprints?: CustomFingerprint[];
   }): Promise<YamnetInitInfo> {
     if (params?.config) {
       this.applyConfig(params.config);
@@ -152,8 +178,10 @@ export class AudioEngineCore {
     if (params?.baseline) {
       this.baseline = params.baseline;
     }
-    if (params?.customFingerprint !== undefined) {
-      this.customFingerprint = params.customFingerprint;
+    if (params?.customFingerprints !== undefined) {
+      this.customFingerprints = params.customFingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS);
+    } else if (params?.customFingerprint !== undefined) {
+      this.customFingerprints = params.customFingerprint ? [params.customFingerprint] : [];
     }
     return this.yamnet.init();
   }
@@ -175,6 +203,15 @@ export class AudioEngineCore {
           this.fusion.setSensitivityOffset(id as TriggerId, offset);
         }
       }
+    }
+    if (config.addedLibrarySounds) {
+      this.fusion.setAddedLibrarySounds(config.addedLibrarySounds);
+    }
+    if (config.ignoredYamnetClasses) {
+      this.fusion.setIgnoredYamnetClasses(config.ignoredYamnetClasses);
+    }
+    if (typeof config.cooldownMs === 'number') {
+      this.fusion.setCooldownMs(config.cooldownMs);
     }
   }
 
@@ -217,9 +254,14 @@ export class AudioEngineCore {
         this.sink.onTeachProgress(progress);
       }
       if (elapsed >= teach.durationMs) {
-        const fp = extractCustomFingerprint(teach.frames, this.baseline, teach.label, timestampMs);
+        const rawFp = extractCustomFingerprint(teach.frames, this.baseline, teach.label, timestampMs);
+        const fp: CustomFingerprint = {
+          ...rawFp,
+          ...(teach.icon ? { icon: teach.icon } : {}),
+          enabled: true,
+        };
         if (fp.quality === 'good') {
-          this.customFingerprint = fp;
+          this.customFingerprints = upsertFingerprintList(this.customFingerprints, fp);
         }
         this.teach = null;
         this.resetProcessingBuffers();
@@ -231,8 +273,15 @@ export class AudioEngineCore {
     }
 
     this.baseline = updateAdaptiveBaseline(this.baseline, dsp);
-    const frameCustomSim = matchCustomFingerprint(dsp, this.baseline, this.customFingerprint);
-    this.dspWindow.push(dsp, frameCustomSim);
+    const customSims: Record<string, number> = {};
+    let bestCustomSim = 0;
+    for (const fp of this.customFingerprints) {
+      if (fp.enabled === false) continue;
+      const sim = matchCustomFingerprint(dsp, this.baseline, fp);
+      customSims[fp.id] = sim;
+      if (sim > bestCustomSim) bestCustomSim = sim;
+    }
+    this.dspWindow.push(dsp, bestCustomSim, customSims);
     if (this.fusion.recordDspImpulse(dsp)) {
       this.dspDoublePulsePending = true;
     }
@@ -245,9 +294,11 @@ export class AudioEngineCore {
         dsp: windowSummary.dsp,
         baseline: this.baseline,
         yamnet: yamnetFrame,
-        customFingerprint: this.customFingerprint,
+        customFingerprint: this.customFingerprints[0] ?? null,
+        customFingerprints: this.customFingerprints,
         dspDoublePulseDetected: this.dspDoublePulsePending,
         customSimilarityOverride: windowSummary.bestCustomSimilarity,
+        customSimilaritiesOverride: windowSummary.bestCustomSimilarities,
       });
       this.dspDoublePulsePending = false;
       this.lastYamnet = yamnetFrame;
@@ -307,13 +358,14 @@ export class AudioEngineCore {
     this.calibration = null;
   }
 
-  startTeach(label: string, durationMs = 2000): void {
+  startTeach(label: string, durationMs = 2000, icon?: string): void {
     this.calibration = null;
     this.teach = {
       startAtMs: null,
       durationMs,
       lastReportedProgress: 0,
       label: label.trim() || 'Custom Sound',
+      icon,
       frames: [],
     };
   }
@@ -323,12 +375,32 @@ export class AudioEngineCore {
   }
 
   clearCustomSound(): void {
-    this.customFingerprint = null;
+    this.customFingerprints = [];
     this.teach = null;
   }
 
+  removeCustomSound(id: string): void {
+    this.customFingerprints = this.customFingerprints.filter((fp) => fp.id !== id);
+  }
+
   setCustomFingerprint(fingerprint: CustomFingerprint | null): void {
-    this.customFingerprint = fingerprint;
+    this.customFingerprints = fingerprint ? [fingerprint] : [];
+  }
+
+  setCustomFingerprints(fingerprints: CustomFingerprint[]): void {
+    this.customFingerprints = fingerprints.slice(0, MAX_CUSTOM_FINGERPRINTS);
+  }
+
+  setAddedLibrarySounds(ids: string[]): void {
+    this.fusion.setAddedLibrarySounds(ids);
+  }
+
+  setIgnoredYamnetClasses(classes: string[]): void {
+    this.fusion.setIgnoredYamnetClasses(classes);
+  }
+
+  setCooldownMs(cooldownMs: number): void {
+    this.fusion.setCooldownMs(cooldownMs);
   }
 
   setBaseline(baseline: RoomBaseline): void {
@@ -375,7 +447,7 @@ export class AudioEngineCore {
       sampleRate: params.sampleRate,
       yamnet: this.yamnet as YamnetRunner,
       baseline: createDefaultBaseline(-65),
-      customFingerprint: this.customFingerprint,
+      customFingerprint: this.customFingerprints[0] ?? null,
       enableAttention: params.enableAttention ?? true,
     });
   }

@@ -46,9 +46,11 @@ function makeAlert(id: string, overrides: Partial<AlertEvent> = {}): AlertEvent 
 }
 
 function makeLocalSnapshot(): LocalHootSnapshot {
+  const fp = makeFingerprint();
   return {
     preferences: createDefaultLocalPreferences(),
-    customFingerprint: makeFingerprint(),
+    customFingerprints: [fp],
+    customFingerprint: fp,
     recentAlerts: [makeAlert('evt-1'), makeAlert('evt-sim', { simulated: true })],
   };
 }
@@ -302,5 +304,26 @@ describe('Supabase config & Guest Mode privacy guarantees', () => {
     expect(hydratedPayloads[0].preferences?.presetId).toBe('noisy_cafe');
     expect(hydratedPayloads[0].preferences?.outputMode).toBe('chime');
     syncOnline.dispose();
+  });
+
+  it('places email-confirmation prompt in noticeMessage rather than errorMessage', async () => {
+    const fake = createFakeGateway(null);
+    fake.gateway.signUp = vi.fn(async () => ({
+      user: null,
+      needsConfirmation: true,
+      error: null,
+    }));
+    const sync = new AccountSync({ gateway: fake.gateway, isOnline: () => true });
+    await sync.init();
+
+    await sync.signUpWithEmail('newuser@hoot.app', 'secret123');
+    expect(sync.getState().errorMessage).toBeNull();
+    expect(sync.getState().noticeMessage).toBe(
+      'Check your email to confirm your account, then sign in.',
+    );
+
+    sync.clearNotice();
+    expect(sync.getState().noticeMessage).toBeNull();
+    sync.dispose();
   });
 });

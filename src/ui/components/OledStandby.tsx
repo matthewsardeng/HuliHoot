@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import type { HootActions, HootSnapshot } from '../../contracts';
+import { isEmergencyTrigger, type HootActions, type HootSnapshot } from '../../contracts';
 import '../../styles/standby.css';
-import { STATUS_COPY, TRIGGER_COPY, formatTime, triggerLabel } from '../copy';
+import { STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
 import { applyStandby } from '../devPreview';
+import { HootIcon } from '../icons/HootIcon';
 
 interface OledStandbyProps {
   snapshot: HootSnapshot;
@@ -22,8 +23,9 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
   const gotItRef = useRef<HTMLButtonElement>(null);
   const [drift, setDrift] = useState(0);
   const [pending, setPending] = useState(false);
-  const { status, activeAlert, wakeLockActive } = snapshot;
-  const alertId = activeAlert?.id ?? null;
+  const { status, activeAlerts, activeAlert, wakeLockActive } = snapshot;
+  const topAlert = activeAlerts?.[0] ?? activeAlert;
+  const alertId = topAlert?.id ?? null;
 
   const exit = () => {
     void actions.setStandbyActive(false);
@@ -73,7 +75,7 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
   };
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (activeAlert) return;
+    if (topAlert) return;
     if (event.target instanceof Element && event.target.closest('button')) return;
     exit();
   };
@@ -108,7 +110,7 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
       </div>
 
       <div className="hoot-standby-stage">
-        {activeAlert ? (
+        {topAlert ? (
           <StandbyAlert snapshot={snapshot} actions={actions} gotItRef={gotItRef} />
         ) : (
           <div className="hoot-standby-idle" style={{ transform: `translate(${DRIFT_OFFSETS[drift]})` }}>
@@ -136,21 +138,30 @@ interface StandbyAlertProps extends OledStandbyProps {
 }
 
 function StandbyAlert({ snapshot, actions, gotItRef }: StandbyAlertProps) {
-  const alert = snapshot.activeAlert;
+  const alert = snapshot.activeAlerts?.[0] ?? snapshot.activeAlert;
   if (!alert) return null;
-  const meta = TRIGGER_COPY[alert.triggerId];
-  const Icon = meta.icon;
-  const label = triggerLabel(alert.triggerId, alert.triggerId === 'custom' ? alert.label : null);
+  const emergency = isEmergencyTrigger(alert.triggerId);
+  const iconName = getIconForTrigger(alert.triggerId, snapshot.customFingerprints);
+  const label = triggerLabel(
+    alert.triggerId,
+    alert.triggerId.startsWith('custom') ? alert.label : null,
+    snapshot.customFingerprints,
+  );
   const descriptionId = `hoot-standby-alert-${alert.id}`;
-  const style = { '--standby-accent-base': meta.accentVar } as CSSProperties;
+  const style = {
+    '--standby-accent-base': emergency ? 'var(--accent-alarm)' : 'var(--hoot-accent)',
+  } as CSSProperties;
 
   return (
     <div className="hoot-standby-alert" style={style}>
       <span className="hoot-standby-alert-icon">
-        <Icon aria-hidden="true" strokeWidth={1.75} />
+        <HootIcon name={iconName} size={96} jiggle />
       </span>
       <div id={descriptionId}>
         <p className="hoot-standby-alert-label">{label}</p>
+        {alert.remote ? (
+          <p className="hoot-standby-line mt-1">From {alert.sourceDeviceName || 'Paired device'}</p>
+        ) : null}
         <p className="hoot-standby-alert-time">
           Heard at <time dateTime={new Date(alert.timestampMs).toISOString()}>{formatTime(alert.timestampMs)}</time>
           {alert.simulated ? ' (test)' : ''}
@@ -161,7 +172,7 @@ function StandbyAlert({ snapshot, actions, gotItRef }: StandbyAlertProps) {
         type="button"
         className="hoot-btn hoot-btn-primary"
         aria-describedby={descriptionId}
-        onClick={actions.dismissActiveAlert}
+        onClick={() => actions.dismissAlert(alert.id)}
       >
         Got it
       </button>

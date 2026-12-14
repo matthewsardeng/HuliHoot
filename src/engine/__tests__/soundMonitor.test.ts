@@ -225,6 +225,7 @@ function feedClipToMic(
 describe('SoundMonitor', () => {
   it('automatically falls back to main-thread pipeline when Web Workers fail or are unavailable', async () => {
     let micRef: FakeMicController | null = null;
+    let fakeMode: 'typing' | 'knock' = 'typing';
     const monitor = new SoundMonitor({
       workerFactory: () => {
         throw new Error('Module workers blocked by CSP');
@@ -233,7 +234,22 @@ describe('SoundMonitor', () => {
         micRef = new FakeMicController(cb);
         return micRef;
       },
-      yamnetFactory: () => createFakeYamnetDeps(),
+      yamnetFactory: () =>
+        createFakeYamnetDeps((_samples): YamnetFrame =>
+          fakeMode === 'knock'
+            ? {
+                timestampMs: 0,
+                latencyMs: 3.2,
+                topCategories: [{ categoryName: 'Knock', score: 0.82 }],
+                scoresByLabel: { Knock: 0.82 },
+              }
+            : {
+                timestampMs: 0,
+                latencyMs: 3.2,
+                topCategories: [{ categoryName: 'Typing', score: 0.7 }],
+                scoresByLabel: { Typing: 0.7 },
+              },
+        ),
       telemetryThrottleMs: 0,
     });
 
@@ -249,11 +265,13 @@ describe('SoundMonitor', () => {
     monitor.onAlert((a) => alerts.push(a));
 
     // Feed typing & mouse clicks -> 0 knock alerts
+    fakeMode = 'typing';
     let ts = feedClipToMic(micRef!, generateKeyboardTyping(1.5, 0.55, 48000), 48000, 10_000);
     ts = feedClipToMic(micRef!, generateMouseClicks(1.2, 0.55, 48000), 48000, ts + 900);
     expect(alerts).toHaveLength(0);
 
-    // Feed wooden door knock -> knock alert fires immediately
+    // Feed wooden door knock with YAMNet Knock score -> knock alert fires
+    fakeMode = 'knock';
     feedClipToMic(micRef!, generateDoorKnock(1.5, 0.85, 48000), 48000, ts + 1500);
     expect(alerts.some((a) => a.triggerId === 'knock')).toBe(true);
 
@@ -408,7 +426,13 @@ describe('SoundMonitor', () => {
         micRef = new FakeMicController(cb);
         return micRef;
       },
-      yamnetFactory: () => createFakeYamnetDeps(),
+      yamnetFactory: () =>
+        createFakeYamnetDeps(() => ({
+          timestampMs: 0,
+          latencyMs: 3.2,
+          topCategories: [{ categoryName: 'Knock', score: 0.82 }],
+          scoresByLabel: { Knock: 0.82 },
+        })),
       telemetryThrottleMs: 0,
     });
 
