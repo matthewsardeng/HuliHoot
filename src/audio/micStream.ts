@@ -48,13 +48,13 @@ function classifyMicError(err: unknown): MicError {
     return {
       code: 'permission_denied',
       message:
-        'Microphone permission denied. Allow mic access in browser settings or use the built-in Audio Self-Test below.',
+        'Microphone permission denied. Allow mic access in browser site settings, then try again.',
     };
   }
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
     return {
       code: 'no_device',
-      message: 'No microphone detected on this device. Connect a mic or run the Audio Self-Test.',
+      message: 'No microphone detected on this device. Connect a microphone and try again.',
     };
   }
   return {
@@ -77,6 +77,9 @@ export class MicStreamManager {
   private scriptNode: ScriptProcessorNode | null = null;
   private silentGain: GainNode | null = null;
   private workletBlobUrl: string | null = null;
+  private audioCtxStateHandler: (() => void) | null = null;
+  private visibilityHandler: (() => void) | null = null;
+  private visibilityBound = false;
   private armed = false;
   private recovering = false;
   private sessionId = 0;
@@ -130,8 +133,7 @@ export class MicStreamManager {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       const err: MicError = {
         code: 'not_supported',
-        message:
-          'Microphone capture requires HTTPS (or localhost) and a modern browser. Deploy via Vercel HTTPS for Android mic testing.',
+        message: 'Microphone capture requires HTTPS (or localhost) in a modern browser.',
       };
       this.callbacks.onStatusChange?.('error');
       this.callbacks.onError?.(err);
@@ -218,6 +220,33 @@ export class MicStreamManager {
       return;
     }
 
+    const resumeIfSuspended = () => {
+      if (
+        this.armed &&
+        this.sessionId === expectedSession &&
+        this.audioCtx === audioCtx &&
+        audioCtx.state !== 'running' &&
+        audioCtx.state !== 'closed'
+      ) {
+        void audioCtx.resume().catch(() => undefined);
+      }
+    };
+
+    if (typeof audioCtx.addEventListener === 'function') {
+      this.audioCtxStateHandler = resumeIfSuspended;
+      audioCtx.addEventListener('statechange', resumeIfSuspended);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          resumeIfSuspended();
+        }
+      };
+      this.visibilityHandler = onVisibilityChange;
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      this.visibilityBound = true;
+    }
+
     const sourceNode = audioCtx.createMediaStreamSource(stream);
     this.sourceNode = sourceNode;
 
@@ -272,6 +301,12 @@ export class MicStreamManager {
   }
 
   private async teardownAudioGraph(): Promise<void> {
+    if (this.visibilityBound && this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+    }
+    this.visibilityHandler = null;
+    this.visibilityBound = false;
+
     if (this.workletNode) {
       this.workletNode.port.onmessage = null;
       this.workletNode.disconnect();
@@ -301,12 +336,21 @@ export class MicStreamManager {
       this.stream = null;
     }
     if (this.audioCtx) {
+      if (
+        this.audioCtxStateHandler &&
+        typeof this.audioCtx.removeEventListener === 'function'
+      ) {
+        this.audioCtx.removeEventListener('statechange', this.audioCtxStateHandler);
+      }
+      this.audioCtxStateHandler = null;
       try {
         await this.audioCtx.close();
       } catch {
         // Ignore already-closed AudioContext
       }
       this.audioCtx = null;
+    } else {
+      this.audioCtxStateHandler = null;
     }
   }
 }

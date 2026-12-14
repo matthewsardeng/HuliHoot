@@ -293,6 +293,13 @@ export class LiveHootAdapter implements HootController {
     arm: async () => {
       if (this.disposed) return;
       await this.monitor.arm();
+      if (
+        !this.disposed &&
+        this.monitor.getState().status !== 'error' &&
+        this.dispatcher.getNotificationPermission() === 'default'
+      ) {
+        void this.dispatcher.requestNotificationPermission();
+      }
     },
 
     disarm: () => {
@@ -554,8 +561,11 @@ export class LiveHootAdapter implements HootController {
     deleteAccount: async () => {
       if (this.disposed) return;
       await this.accountSync.deleteAccount();
-      await this.actions.clearLocalAlerts();
-      await this.db.savePreferences({ cloudSyncConsent: false });
+      if (this.disposed) return;
+      if (this.accountSync.getState().status === 'guest') {
+        await this.actions.clearLocalAlerts();
+        await this.db.savePreferences({ cloudSyncConsent: false });
+      }
       this.syncAccountSnapshot();
     },
   };

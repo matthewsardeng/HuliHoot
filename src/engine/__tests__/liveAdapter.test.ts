@@ -506,4 +506,103 @@ describe('LiveHootAdapter', () => {
     ctrlAdapter.dispose();
     expect(removeCtrlListener).toHaveBeenCalledWith('controllerchange', controllerChangeHandler);
   });
+
+  it('preserves local alerts and cloudSyncConsent when deleteAccount fails or is offline, and clears them on success', async () => {
+    const db = new HootDb({ indexedDB: null });
+    const gateway = createMockGateway();
+    let online = false;
+    const accountSync = new AccountSync({ gateway, isOnline: () => online });
+
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db,
+      dispatcher: new AlertDispatcher({ env: { document: null, NotificationCtor: null, vibrate: null } }),
+      accountSync,
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await adapter.whenHydrated();
+    online = true;
+    await adapter.actions.setCloudSyncConsent(true);
+    adapter.actions.triggerSimulatedAlert('knock');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(adapter.getSnapshot().recentAlerts).toHaveLength(1);
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(true);
+
+    // Offline attempt must keep local alerts and cloudSyncConsent intact
+    online = false;
+    await adapter.actions.deleteAccount();
+    expect(gateway.deleteMyAccount).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot().account.syncStatus).toBe('offline');
+    expect(adapter.getSnapshot().recentAlerts).toHaveLength(1);
+    expect(await db.loadAlerts()).toHaveLength(1);
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(true);
+
+    // Failing RPC attempt must also keep local alerts and cloudSyncConsent intact
+    online = true;
+    vi.mocked(gateway.deleteMyAccount).mockRejectedValueOnce(new Error('RPC unavailable'));
+    await adapter.actions.deleteAccount();
+    expect(adapter.getSnapshot().account.syncStatus).toBe('error');
+    expect(adapter.getSnapshot().account.errorMessage).toContain('RPC unavailable');
+    expect(adapter.getSnapshot().recentAlerts).toHaveLength(1);
+    expect(await db.loadAlerts()).toHaveLength(1);
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(true);
+
+    // Successful deletion clears local alerts and resets cloudSyncConsent to false
+    await adapter.actions.deleteAccount();
+    expect(adapter.getSnapshot().account.status).toBe('guest');
+    expect(adapter.getSnapshot().recentAlerts).toHaveLength(0);
+    expect(await db.loadAlerts()).toHaveLength(0);
+    expect((await db.loadPreferences()).cloudSyncConsent).toBe(false);
+
+    adapter.dispose();
+  });
+
+  it('requests notification permission non-blockingly on arm only when permission is default', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cases: Array<{
+      permission: NotificationPermission | null;
+      expectedCalls: number;
+    }> = [
+      { permission: 'default', expectedCalls: 1 },
+      { permission: 'granted', expectedCalls: 0 },
+      { permission: 'denied', expectedCalls: 0 },
+      { permission: null, expectedCalls: 0 },
+    ];
+
+    for (const testCase of cases) {
+      const requestPermission = vi.fn(() => new Promise<NotificationPermission>(() => {}));
+      const FakeNotification = testCase.permission
+        ? (Object.assign(vi.fn(), {
+            permission: testCase.permission,
+            requestPermission,
+          }) as unknown as typeof Notification)
+        : null;
+
+      const adapter = new LiveHootAdapter({
+        monitor: createSilentSoundMonitor().monitor,
+        db: new HootDb({ indexedDB: null }),
+        dispatcher: new AlertDispatcher({
+          env: {
+            document: null,
+            NotificationCtor: FakeNotification,
+            vibrate: null,
+          },
+        }),
+        accountSync: new AccountSync({ gateway: null }),
+        autoInitModel: false,
+        windowTarget: null,
+        navigatorTarget: null,
+      });
+
+      await adapter.whenHydrated();
+      await adapter.actions.arm();
+      expect(requestPermission).toHaveBeenCalledTimes(testCase.expectedCalls);
+      adapter.dispose();
+    }
+    warnSpy.mockRestore();
+  });
 });
