@@ -1132,7 +1132,7 @@ try {
   const focusOk =
     focusInitialAudit.hasToggle &&
     focusInitialAudit.collapsedInitially &&
-    focusInitialAudit.waveBars === 16 &&
+    focusInitialAudit.waveBars === 48 &&
     focusInitialAudit.profileHidden &&
     focusInitialAudit.soundsHidden;
   const check1Ok =

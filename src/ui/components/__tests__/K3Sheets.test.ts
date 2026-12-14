@@ -345,12 +345,12 @@ describe('ProfileBar & CategorySoundList', () => {
     expect(catHtml).toContain('Your custom sounds');
   });
 
-  it('renders 16 sound wave bars, 7-sound recent filters, and PairDevice local preview notice', () => {
+  it('renders 48 sound wave bars, 7-sound recent filters, and PairDevice local preview notice', () => {
     const waveHtml = renderToStaticMarkup(
       createElement(ListenInstrument, { snapshot: { ...base, status: 'listening' }, actions }),
     );
     const barMatches = waveHtml.match(/hoot-wave-bar/g) ?? [];
-    expect(barMatches).toHaveLength(16);
+    expect(barMatches).toHaveLength(48);
     expect(waveHtml).toContain('data-active="true"');
 
     const pairHtml = renderToStaticMarkup(

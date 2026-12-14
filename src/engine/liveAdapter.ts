@@ -175,10 +175,13 @@ function mapMicError(err: MicError | null): MicErrorState | null {
   };
 }
 
-const WAVE_BAR_COUNT = 16;
-const WAVE_ENVELOPE: readonly number[] = [
-  0.42, 0.56, 0.72, 0.85, 0.94, 0.98, 1.0, 1.0,
-  1.0, 1.0, 0.98, 0.94, 0.85, 0.72, 0.56, 0.42,
+const WAVE_BAR_COUNT = 48;
+// Multi-cluster organic silhouette (3 dramatic peak lobes separated by low valleys, tapering at edges)
+const WAVE_SILHOUETTE: readonly number[] = [
+  0.14, 0.22, 0.34, 0.26, 0.44, 0.62, 0.84, 0.96, 0.78, 0.94, 0.68, 0.56,
+  0.64, 0.46, 0.36, 0.58, 0.82, 0.66, 0.42, 0.26, 0.52, 0.76, 0.90, 0.68,
+  0.96, 0.84, 0.56, 0.22, 0.14, 0.42, 0.64, 0.48, 0.34, 0.28, 0.56, 0.78,
+  0.92, 1.00, 0.74, 0.90, 0.86, 0.62, 0.46, 0.52, 0.36, 0.28, 0.20, 0.12,
 ];
 
 function computeWaveBands(state: SoundMonitorState, levelNormalized: number): readonly number[] {
@@ -188,21 +191,21 @@ function computeWaveBands(state: SoundMonitorState, levelNormalized: number): re
   }
   const bands = dsp.bandDb;
   const floor = state.baseline.bandFloorDb;
-  const hasBands = bands && bands.length >= WAVE_BAR_COUNT * 2 && floor && floor.length >= WAVE_BAR_COUNT * 2;
+  const hasBands = bands && bands.length >= 32 && floor && floor.length >= 32;
   const out: number[] = new Array(WAVE_BAR_COUNT);
+  const phase = Math.floor((dsp.timestampMs / 85) % 32);
+  const boostedLevel = Math.min(1, Math.pow(Math.max(0, levelNormalized), 0.62) * 1.15);
+
   for (let i = 0; i < WAVE_BAR_COUNT; i += 1) {
-    let energy = levelNormalized;
+    let energy = boostedLevel;
     if (hasBands) {
-      // Mirror lower-mid-to-high spectrum symmetrically from center outward for a balanced voice/room wave
-      const distFromCenter = Math.abs(i - (WAVE_BAR_COUNT - 1) / 2);
-      const pairIdx = Math.min(WAVE_BAR_COUNT - 1, Math.floor(distFromCenter * 2));
-      const b0 = bands[pairIdx * 2] - floor[pairIdx * 2];
-      const b1 = bands[pairIdx * 2 + 1] - floor[pairIdx * 2 + 1];
-      const excessDb = Math.max(0, (b0 + b1) * 0.5);
-      const bandNorm = Math.min(1, excessDb / 30);
-      energy = Math.min(1, bandNorm * 0.72 + levelNormalized * 0.45);
+      const bandIdx = (Math.floor((i * 32) / WAVE_BAR_COUNT) + phase) % 32;
+      const excessDb = Math.max(0, bands[bandIdx] - floor[bandIdx]);
+      const bandNorm = Math.min(1, Math.pow(Math.min(1, excessDb / 22), 0.58) * 1.18);
+      energy = Math.min(1, bandNorm * 0.78 + boostedLevel * 0.42);
     }
-    out[i] = Math.max(0, Math.min(1, Number((energy * WAVE_ENVELOPE[i]).toFixed(3))));
+    const shaped = energy * WAVE_SILHOUETTE[i];
+    out[i] = Math.max(0.06, Math.min(1, Number(shaped.toFixed(3))));
   }
   return out;
 }
