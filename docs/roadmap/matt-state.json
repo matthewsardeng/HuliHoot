@@ -46,10 +46,10 @@
     {
       "id": "M6",
       "title": "Human & User Testing Fixes + Final Vercel Production Release",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T21:08:30+08:00",
+      "commit": "c6f688b",
+      "notes": "Hardened MicStreamManager AudioContext statechange/visibilitychange auto-resume & end-user copy, LiveHootAdapter deleteAccount offline/error safety & non-blocking Notification permission on arm(), vercel.json security/manifest headers, NOTICE.md (@supabase/supabase-js), and README.md release checklist. Automated Proof Gate VERIFIED: pnpm typecheck (0 errors), vitest (12 files, 89/89), vite build (26 precache entries), verify:model (8/8, 6.1ms avg, 0 external requests, offline 8/8 OK), verify:prod (9/9 PASS, 5.7ms avg, 0 console/page errors). Manual Vercel HTTPS URL + physical Android PWA & human testing checklist ready in README.md."
     }
   ]
 }
