@@ -6,10 +6,10 @@
     {
       "id": "M1",
       "title": "Deep SoundMonitor + Web Worker + Low-Mid Knock Physics",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T18:48:44+08:00",
+      "commit": "719b604",
+      "notes": "pnpm typecheck, vitest (33/33), vite build, and verify:model all PASS; Web Worker active with 5.7ms avg YAMNet WASM inference, 8/8 benchmark cases, 48kHz live mic knock/doorbell pass, typing 0 false alerts, offline reload verified."
     },
     {
       "id": "M2",
