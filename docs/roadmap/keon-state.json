@@ -8,16 +8,16 @@
       "title": "Brand Identity, Geometric Logo & Anti-Slop Token System",
       "status": "done",
       "verifiedAt": "2026-12-14T19:27:06+08:00",
-      "commit": null,
+      "commit": "af4c82b",
       "notes": "Owl mark (HootLogo.tsx, currentColor) + favicon.svg/16/32, apple-touch 180, 192, 512, maskable. tokens.css: light/dark/high-contrast/OLED via data-theme + data-standby, ease curves, reduced-motion, prefers-contrast; loaded from index.html. devPreview.ts (?mock=1, applyTheme, applyStandby). typecheck, 26 tests, build pass; 0 gradients/uppercase; diff inside Keon paths; themes verified in browser."
     },
     {
       "id": "K2",
       "title": "Primary Calm Instrument Surface",
-      "status": "pending",
-      "verifiedAt": null,
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:00:44+08:00",
       "commit": null,
-      "notes": ""
+      "notes": "HootShell (useSyncExternalStore via useHootSnapshot, theme persisted), TopBar, ListenInstrument (meter, mic error card, active alert card), TriggerList (native role=switch), RecentAlerts (3 visible + expand, False alarm/Undo). Preview at /src/ui/preview.html (?alerts=1) on MockHootAdapter. 0px overflow + 44px targets at 320px; typecheck/build pass."
     },
     {
       "id": "K3",
