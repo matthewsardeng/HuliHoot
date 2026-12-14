@@ -24,7 +24,7 @@
       "title": "Progressive Disclosure Sheets (Tuning, Teach Sound, Account & Privacy)",
       "status": "done",
       "verifiedAt": "2026-12-14T20:08:31+08:00",
-      "commit": null,
+      "commit": "30f7aa2",
       "notes": "Sheet (native dialog, Escape/backdrop close, focus restore, bottom sheet <=680px, reduced-motion fade), TuningSheet (calibrate, room type, per-trigger sensitivity + reset, output mode, test alerts, Diagnostics slot), TeachSoundDialog (2s capture, honest quality copy), AccountPrivacySheet (guest/sign-in, sync consent, export JSON, confirmed deletes, disclaimer). Wired in HootShell; test alert verified end to end in preview."
     },
     {
@@ -32,16 +32,16 @@
       "title": "Mobile OLED Desk Standby, Seizure-Safe Alert Glow & Install Guide",
       "status": "done",
       "verifiedAt": "2026-12-14T20:08:31+08:00",
-      "commit": null,
+      "commit": "30f7aa2",
       "notes": "OledStandby (#000 overlay, wake-lock line, alert takeover, tap/Escape/Exit, focus restore, burn-in drift), AlertEdgeGlow (<=1Hz opacity pulse, static under reduced motion), InstallPrompt (beforeinstallprompt + iOS hint, persisted dismiss). Standby muted ink raised to #8c8b85 for small-text contrast. 0px overflow at 320px verified; 44 tests pass."
     },
     {
       "id": "K5",
       "title": "Full /better-interface Audit, Bug Sweep & Clean Handoff to Matt",
-      "status": "pending",
-      "verifiedAt": null,
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:10:29+08:00",
       "commit": null,
-      "notes": ""
+      "notes": "Audit: 0 gradients/uppercase/transition-all/ease-in/scale(0)/comments in src/ui+src/styles; all theme color pairs >= 4.5:1 (high contrast >= 10:1); real Tab focus shows 2px ring; 0px overflow and >= 44px buttons at 320/360/1280 with every sheet and standby open; hover only under (hover:hover) and (pointer:fine). Fixes: standby status text inset for burn-in drift at 320px, cloud-delete actions only when signed in. git diff vs main inside Keon paths. Ready for M4 merge; preview at /src/ui/preview.html."
     }
   ]
 }

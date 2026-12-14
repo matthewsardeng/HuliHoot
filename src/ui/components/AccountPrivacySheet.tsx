@@ -80,13 +80,15 @@ export function AccountPrivacySheet({ open, onClose, snapshot, actions }: Accoun
           </p>
         </div>
         <ExportButton actions={actions} />
-        <ConfirmAction
-          label="Delete cloud alert history"
-          doneMessage="Cloud alert history deleted."
-          onConfirm={actions.deleteCloudLogs}
-        />
         {authenticated ? (
-          <ConfirmAction label="Delete account" doneMessage="Account deleted." onConfirm={actions.deleteAccount} />
+          <>
+            <ConfirmAction
+              label="Delete cloud alert history"
+              doneMessage="Cloud alert history deleted."
+              onConfirm={actions.deleteCloudLogs}
+            />
+            <ConfirmAction label="Delete account" doneMessage="Account deleted." onConfirm={actions.deleteAccount} />
+          </>
         ) : null}
       </section>
 
