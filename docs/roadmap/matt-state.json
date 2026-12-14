@@ -38,10 +38,10 @@
     {
       "id": "M5",
       "title": "Automated Agent Production Verification (Playwright/Brave/Offline/RLS)",
-      "status": "pending",
-      "verifiedAt": null,
-      "commit": null,
-      "notes": ""
+      "status": "done",
+      "verifiedAt": "2026-12-14T20:49:36+08:00",
+      "commit": "05ef417",
+      "notes": "Added scripts/verify-production.mjs (pnpm verify:prod) and fixed LiveHootAdapter calibrate/teach error propagation + reactive SW offlineReady. pnpm typecheck, vitest (11 files, 84/84), vite build, pnpm verify:model (8/8, 6.6ms avg, 0 external requests, offline 8/8 OK), and pnpm verify:prod (9/9 PASS: desktop/mobile 0px overflow, Tab focus rings, reduced-motion, 0 gradients/ALL-CAPS, IndexedDB reload + 0 raw audio keys, Web Worker 8/8 7.4ms avg, Airplane Mode cold reload 8/8, Supabase RLS static audit, 7 PNG screenshots in .tmp-verify/) all VERIFIED."
     },
     {
       "id": "M6",
