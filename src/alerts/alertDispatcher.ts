@@ -91,7 +91,7 @@ export class WakeLockManager {
 
   private readonly handleVisibilityChange = (): void => {
     if (this.disposed || !this.desired) return;
-    if (this.doc && this.doc.visibilityState === 'visible' && !this.sentinel) {
+    if (this.doc && this.doc.visibilityState === 'visible' && !this.isActive()) {
       void this.acquire();
     }
   };
@@ -270,7 +270,7 @@ export interface AlertEnvironment {
     title: string,
     options: ExtendedNotificationOptions,
   ) => Promise<void>) | null;
-  closeServiceWorkerNotifications?: ((tag: string) => Promise<void>) | null;
+  closeServiceWorkerNotifications?: ((tag: string, alertId?: string) => Promise<void>) | null;
   focusWindow?: (() => void) | null;
   createAudioContext?: (() => AudioContext) | null;
   prefersReducedMotion?: (() => boolean) | null;
@@ -348,13 +348,38 @@ function resolveDefaultAudioContextFactory(): (() => AudioContext) | null {
   return () => new Ctor();
 }
 
+async function resolveActiveSwRegistration(
+  timeoutMs = 1500,
+): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing?.active) return existing;
+  } catch {
+    // Fall through to navigator.serviceWorker.ready
+  }
+  if (!navigator.serviceWorker.ready) return null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const reg = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready.catch(() => null),
+      new Promise<null>((resolve) => {
+        timerId = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+    return reg?.active ? reg : null;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
 function resolveDefaultSwNotifier(): ((
   title: string,
   options: ExtendedNotificationOptions,
 ) => Promise<void>) | null {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   return async (title: string, options: ExtendedNotificationOptions) => {
-    const registration = await navigator.serviceWorker.getRegistration();
+    const registration = await resolveActiveSwRegistration();
     if (!registration?.active || typeof registration.showNotification !== 'function') {
       throw new Error('No active service worker registration.');
     }
@@ -362,10 +387,12 @@ function resolveDefaultSwNotifier(): ((
   };
 }
 
-function resolveDefaultSwCloser(): ((tag: string) => Promise<void>) | null {
+function resolveDefaultSwCloser(): ((tag: string, alertId?: string) => Promise<void>) | null {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
-  return async (tag: string) => {
-    const registration = await navigator.serviceWorker.getRegistration();
+  return async (tag: string, alertId?: string) => {
+    const registration =
+      (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ??
+      (await resolveActiveSwRegistration(400));
     if (!registration || typeof registration.getNotifications !== 'function') {
       return;
     }
@@ -374,6 +401,11 @@ function resolveDefaultSwCloser(): ((tag: string) => Promise<void>) | null {
       : await registration.getNotifications();
     for (const notif of existing) {
       if (!tag && notif.tag && !notif.tag.startsWith('hoot-')) continue;
+      if (alertId) {
+        const data = notif.data as { alertId?: unknown } | null | undefined;
+        const notifAlertId = typeof data?.alertId === 'string' ? data.alertId : null;
+        if (notifAlertId && notifAlertId !== alertId) continue;
+      }
       try {
         notif.close();
       } catch {
@@ -403,7 +435,7 @@ export class AlertDispatcher {
     title: string,
     options: ExtendedNotificationOptions,
   ) => Promise<void>) | null;
-  private readonly swCloser: ((tag: string) => Promise<void>) | null;
+  private readonly swCloser: ((tag: string, alertId?: string) => Promise<void>) | null;
   private readonly focusWindow: (() => void) | null;
   private readonly createAudioContext: (() => AudioContext) | null;
   private readonly prefersReducedMotion: () => boolean;
@@ -413,8 +445,7 @@ export class AlertDispatcher {
   private readonly wakeLockManager: WakeLockManager;
 
   private audioCtx: AudioContext | null = null;
-  private activeNotification: Notification | null = null;
-  private activeNotificationAlertId: string | null = null;
+  private readonly activeWindowNotifications = new Map<string, Notification>();
   private readonly alertNotificationTags = new Map<string, string>();
   private latestSharedTagAlertId: string | null = null;
   private vibrationActive = false;
@@ -563,7 +594,6 @@ export class AlertDispatcher {
 
   dismiss(): void {
     this.stopTitleAndFaviconFlash();
-    this.closeActiveWindowNotification();
     if (this.vibrationActive && this.vibrateFn) {
       this.vibrationActive = false;
       try {
@@ -579,33 +609,37 @@ export class AlertDispatcher {
    * dismissed alert (whether dismissed locally, via notification action, or from a paired device).
    */
   async dismissAlertNotification(alertId: string): Promise<void> {
-    if (this.activeNotificationAlertId === alertId) {
-      this.closeActiveWindowNotification();
-    }
+    this.closeWindowNotification(alertId);
 
     const trackedTag = this.alertNotificationTags.get(alertId);
     this.alertNotificationTags.delete(alertId);
 
-    const tagsToClose = new Set<string>();
+    const closeRequests: Array<{ tag: string; alertId?: string }> = [];
     if (trackedTag === ALERT_LATEST_NOTIFICATION_TAG) {
       if (this.latestSharedTagAlertId === alertId) {
         this.latestSharedTagAlertId = null;
-        tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
+        closeRequests.push({ tag: ALERT_LATEST_NOTIFICATION_TAG, alertId });
       }
     } else if (trackedTag) {
-      tagsToClose.add(trackedTag);
+      closeRequests.push({ tag: trackedTag, alertId });
     } else {
-      tagsToClose.add(`hoot-${alertId}`);
+      closeRequests.push({ tag: `hoot-${alertId}`, alertId });
       if (this.latestSharedTagAlertId === alertId) {
         this.latestSharedTagAlertId = null;
-        tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
+        closeRequests.push({ tag: ALERT_LATEST_NOTIFICATION_TAG, alertId });
+      } else if (this.latestSharedTagAlertId === null && this.swCloser && this.swCloser.length >= 2) {
+        closeRequests.push({ tag: ALERT_LATEST_NOTIFICATION_TAG, alertId });
       }
     }
 
     if (!this.swCloser) return;
-    for (const tag of tagsToClose) {
+    for (const req of closeRequests) {
       try {
-        await this.swCloser(tag);
+        if (req.alertId && req.tag === ALERT_LATEST_NOTIFICATION_TAG && this.swCloser.length >= 2) {
+          await this.swCloser(req.tag, req.alertId);
+        } else {
+          await this.swCloser(req.tag);
+        }
       } catch {
         // Ignore close failures
       }
@@ -616,7 +650,7 @@ export class AlertDispatcher {
    * Closes all active HuliHoot alert OS / Service Worker notifications.
    */
   async dismissAllAlertNotifications(): Promise<void> {
-    this.closeActiveWindowNotification();
+    this.closeAllWindowNotifications();
     const tagsToClose = new Set<string>(this.alertNotificationTags.values());
     tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
     this.alertNotificationTags.clear();
@@ -637,16 +671,22 @@ export class AlertDispatcher {
     }
   }
 
-  private closeActiveWindowNotification(): void {
-    if (!this.activeNotification) return;
-    const notif = this.activeNotification;
-    this.activeNotification = null;
-    this.activeNotificationAlertId = null;
+  private closeWindowNotification(alertId: string): void {
+    const notif = this.activeWindowNotifications.get(alertId);
+    if (!notif) return;
+    this.activeWindowNotifications.delete(alertId);
     try {
       notif.onclick = null;
+      notif.onclose = null;
       notif.close();
     } catch {
       // Ignore notification close failures
+    }
+  }
+
+  private closeAllWindowNotifications(): void {
+    for (const [id] of Array.from(this.activeWindowNotifications.entries())) {
+      this.closeWindowNotification(id);
     }
   }
 
@@ -697,6 +737,7 @@ export class AlertDispatcher {
     if (this.disposed) return;
     this.disposed = true;
     this.dismiss();
+    this.closeAllWindowNotifications();
     void this.clearListeningNotification();
     this.wakeLockManager.dispose();
 
@@ -815,24 +856,37 @@ export class AlertDispatcher {
     }
 
     try {
-      if (!delivery.osNotificationStack && this.activeNotification) {
-        this.closeActiveWindowNotification();
+      if (!delivery.osNotificationStack) {
+        this.closeAllWindowNotifications();
+      } else {
+        this.closeWindowNotification(event.id);
       }
-      const notification = new this.notificationCtor(title, baseNotifOptions);
+      let notification: Notification;
+      try {
+        notification = new this.notificationCtor(title, baseNotifOptions);
+      } catch {
+        notification = new this.notificationCtor(title, {
+          body,
+          icon: '/icons/icon-192.png',
+          tag,
+          silent: !delivery.osNotificationSound,
+          requireInteraction: true,
+        });
+      }
       notification.onclick = () => {
         try {
           this.focusWindow?.();
         } catch {
           // Ignore focus failures
         }
-        try {
-          notification.close();
-        } catch {
-          // Ignore close failures
+        this.closeWindowNotification(event.id);
+      };
+      notification.onclose = () => {
+        if (this.activeWindowNotifications.get(event.id) === notification) {
+          this.activeWindowNotifications.delete(event.id);
         }
       };
-      this.activeNotification = notification;
-      this.activeNotificationAlertId = event.id;
+      this.activeWindowNotifications.set(event.id, notification);
       trackTag();
       return true;
     } catch {

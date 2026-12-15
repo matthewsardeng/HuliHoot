@@ -1052,17 +1052,37 @@ describe('LiveHootAdapter', () => {
     adapter.actions.setPreventSleep(true);
     await vi.waitFor(() => expect(adapter.getSnapshot().wakeLockActive).toBe(true));
 
-    // Custom OS notification settings are preserved when switching built-in profiles
+    // Custom OS notification settings AND per-sound notification overrides are preserved when switching built-in profiles
     adapter.actions.updateDelivery({
       osNotification: true,
       osNotificationSound: false,
       osNotificationStack: true,
+    });
+    adapter.actions.setTriggerDeliveryOverride('doorbell', {
+      osNotification: true,
+      osNotificationSound: true,
+      vibratePattern: 'long',
     });
     adapter.actions.selectProfile('gaming');
     expect(adapter.getSnapshot().delivery.osNotification).toBe(true);
     expect(adapter.getSnapshot().delivery.osNotificationSound).toBe(false);
     expect(adapter.getSnapshot().delivery.osNotificationStack).toBe(true);
     expect(adapter.getSnapshot().delivery.chimeEnabled).toBe(true);
+    expect(adapter.getSnapshot().deliveryOverrides.triggers.doorbell).toEqual({
+      osNotification: true,
+      osNotificationSound: true,
+      vibratePattern: 'long',
+    });
+
+    // Toggling auto-pair OFF while in a Quick Room preserves the active Quick Room
+    await adapter.actions.joinRelayRoom('K7M4QP');
+    expect(adapter.getSnapshot().relay.mode).toBe('room');
+    expect(adapter.getSnapshot().relay.roomCode).toBe('K7M4QP');
+    adapter.actions.setAutoPairEnabled(false);
+    await Promise.resolve();
+    expect(adapter.getSnapshot().relay.autoPairEnabled).toBe(false);
+    expect(adapter.getSnapshot().relay.mode).toBe('room');
+    expect(adapter.getSnapshot().relay.roomCode).toBe('K7M4QP');
 
     // SW notification actions: Got it & Snooze 15m
     adapter.actions.triggerSimulatedAlert('knock');

@@ -564,18 +564,30 @@ export class MockHootAdapter implements HootController {
           }
         : {};
       const nextDelivery = { ...profile.delivery, ...preserveOsNotif };
+      const nextOverrides = profile.deliveryOverrides
+        ? profile.builtIn
+          ? {
+              categories: {
+                ...profile.deliveryOverrides.categories,
+                ...this.snapshot.deliveryOverrides.categories,
+              },
+              triggers: {
+                ...profile.deliveryOverrides.triggers,
+                ...this.snapshot.deliveryOverrides.triggers,
+              },
+            }
+          : {
+              categories: { ...profile.deliveryOverrides.categories },
+              triggers: { ...profile.deliveryOverrides.triggers },
+            }
+        : this.snapshot.deliveryOverrides;
       this.patch({
         activeProfileId: profile.id,
         presetId: profile.presetId,
         enabledTriggers: { ...profile.enabledTriggers },
         delivery: nextDelivery,
         outputMode: nextDelivery.chimeEnabled ? 'chime' : 'visual',
-        deliveryOverrides: profile.deliveryOverrides
-          ? {
-              categories: { ...profile.deliveryOverrides.categories },
-              triggers: { ...profile.deliveryOverrides.triggers },
-            }
-          : this.snapshot.deliveryOverrides,
+        deliveryOverrides: nextOverrides,
       });
     },
 
@@ -682,6 +694,43 @@ export class MockHootAdapter implements HootController {
           autoPairEnabled: mode === 'account' ? true : mode === 'off' ? false : this.snapshot.relay.autoPairEnabled,
           status: mode === 'off' ? 'disconnected' : 'local_only',
           errorMessage: null,
+        },
+      });
+    },
+
+    setAutoPairEnabled: (enabled: boolean) => {
+      const current = this.snapshot.relay;
+      if (!enabled && current.mode === 'account') {
+        this.patch({
+          relay: {
+            ...current,
+            autoPairEnabled: false,
+            mode: 'off',
+            roomCode: null,
+            status: 'disconnected',
+            peers: [],
+            errorMessage: null,
+          },
+        });
+        return;
+      }
+      if (enabled && current.mode === 'off' && this.snapshot.account.status === 'authenticated') {
+        this.patch({
+          relay: {
+            ...current,
+            autoPairEnabled: true,
+            mode: 'account',
+            roomCode: null,
+            status: 'connected',
+            errorMessage: null,
+          },
+        });
+        return;
+      }
+      this.patch({
+        relay: {
+          ...current,
+          autoPairEnabled: enabled,
         },
       });
     },

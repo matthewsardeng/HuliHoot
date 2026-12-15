@@ -318,6 +318,7 @@ export class LiveHootAdapter implements HootController {
     if (this.disposed) return;
     this.isOnline = true;
     this.accountSync.setOnline(true);
+    void this.relay.reconnectIfNeeded();
     this.rebuildAndEmitImmediate();
   };
 
@@ -341,6 +342,9 @@ export class LiveHootAdapter implements HootController {
       if (nextPerm !== this.notificationPermission) {
         this.notificationPermission = nextPerm;
         this.rebuildAndEmitImmediate();
+      }
+      if (this.isOnline) {
+        void this.relay.reconnectIfNeeded();
       }
       void this.syncWakeLock();
     }
@@ -1067,10 +1071,21 @@ export class LiveHootAdapter implements HootController {
       this.delivery = { ...profile.delivery, ...preserveOsNotif };
       if (profile.deliveryOverrides) {
         this.dirtyFields.add('deliveryOverrides');
-        this.deliveryOverrides = {
-          categories: { ...profile.deliveryOverrides.categories },
-          triggers: { ...profile.deliveryOverrides.triggers },
-        };
+        this.deliveryOverrides = profile.builtIn
+          ? {
+              categories: {
+                ...profile.deliveryOverrides.categories,
+                ...this.deliveryOverrides.categories,
+              },
+              triggers: {
+                ...profile.deliveryOverrides.triggers,
+                ...this.deliveryOverrides.triggers,
+              },
+            }
+          : {
+              categories: { ...profile.deliveryOverrides.categories },
+              triggers: { ...profile.deliveryOverrides.triggers },
+            };
       }
 
       this.monitor.setPreset(profile.presetId);
@@ -1244,6 +1259,13 @@ export class LiveHootAdapter implements HootController {
         void this.db.savePreferences({ relayPreferences: { autoPairEnabled: false } });
       }
       void this.relay.setMode(mode);
+    },
+
+    setAutoPairEnabled: (enabled: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('relayPreferences');
+      void this.db.savePreferences({ relayPreferences: { autoPairEnabled: enabled } });
+      void this.relay.setAutoPairEnabled(enabled);
     },
 
     createRelayRoom: async () => {

@@ -472,6 +472,7 @@ export interface HootActions {
   setRelayRole(role: DeviceRole): void;
   setRelayDeviceName(name: string): void;
   setRelayMode(mode: RelayMode): void;
+  setAutoPairEnabled(enabled: boolean): void;
   createRelayRoom(): Promise<string>;
   joinRelayRoom(code: string): Promise<void>;
   leaveRelayRoom(): void;
