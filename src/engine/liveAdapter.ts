@@ -498,7 +498,10 @@ export class LiveHootAdapter implements HootController {
         nextState.presetId !== prevMonitorState.presetId ||
         nextState.customFingerprints !== prevMonitorState.customFingerprints ||
         nextState.calibration.active !== prevMonitorState.calibration.active ||
-        nextState.teach.active !== prevMonitorState.teach.active;
+        nextState.teach.active !== prevMonitorState.teach.active ||
+        nextState.micCheck.active !== prevMonitorState.micCheck.active ||
+        nextState.micCheck.progress !== prevMonitorState.micCheck.progress ||
+        nextState.micCheck.clip !== prevMonitorState.micCheck.clip;
       prevMonitorState = nextState;
 
       if (discreteChange) {
@@ -592,6 +595,35 @@ export class LiveHootAdapter implements HootController {
       this.dirtyFields.add('baseline');
       void this.db.savePreferences({ baseline });
       this.rebuildAndEmitImmediate();
+    },
+
+    startMicCheck: async () => {
+      if (this.disposed) return;
+      if (this.relayState.role === 'receiver') {
+        throw new Error('Microphone is off in Receiver Only mode.');
+      }
+      const clip = await this.monitor.startMicCheck(3000);
+      if (this.disposed) return;
+      if (!clip) {
+        const state = this.monitor.getState();
+        const reason = state.micError?.message ?? state.modelError;
+        if (reason) {
+          throw new Error(reason);
+        }
+        return;
+      }
+      this.rebuildAndEmitImmediate();
+    },
+
+    clearMicCheck: () => {
+      if (this.disposed) return;
+      this.monitor.clearMicCheck();
+      this.rebuildAndEmitImmediate();
+    },
+
+    muteForPlayback: (durationMs: number) => {
+      if (this.disposed) return;
+      this.monitor.activateSelfMute(Math.max(400, durationMs));
     },
 
     startTeachSound: async (label: string, icon?: string) => {
@@ -1910,6 +1942,7 @@ export class LiveHootAdapter implements HootController {
       customFingerprint: m.customFingerprint,
       calibration: m.calibration,
       teach: m.teach,
+      micCheck: m.micCheck,
       telemetry: mapTelemetry(m),
       activeAlerts: this.activeAlerts,
       activeAlert: this.activeAlerts[0] ?? null,

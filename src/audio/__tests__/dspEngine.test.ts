@@ -25,7 +25,7 @@ import {
   generateSilence,
   mixPcm,
 } from '../syntheticFixtures';
-import { resampleTo16k, YAMNET_SAMPLE_RATE } from '../yamnetRunner';
+import { conditionYamnetBuffer, resampleTo16k, YAMNET_SAMPLE_RATE } from '../yamnetRunner';
 
 describe('dspEngine', () => {
   it('subtracts steady fan/AC hum cleanly after 3-second per-band room calibration', () => {
@@ -415,5 +415,34 @@ describe('dspEngine', () => {
     expect(summary.dsp.lowMidDominanceDb).toBe(7);
     expect(summary.dsp.rmsSnrDb).toBe(20);
     expect(summary.dsp.bandSnrDb).toBe(22);
+    expect(tracker.getPeakEffectiveSnrDb(1150, 0)).toBe(22);
+  });
+
+  it('conditionYamnetBuffer boosts far-away above-floor signals without amplifying silence or steady fan noise', () => {
+    const quietBuf = new Float32Array(1600).fill(0.02);
+    const untouchedLowSnr = conditionYamnetBuffer(quietBuf, 4.0);
+    expect(untouchedLowSnr.gain).toBe(1);
+    expect(untouchedLowSnr.samples).toBe(quietBuf);
+
+    const thermalFloor = new Float32Array(1600).fill(0.001);
+    const untouchedFloor = conditionYamnetBuffer(thermalFloor, 20);
+    expect(untouchedFloor.gain).toBe(1);
+
+    const farSignal = new Float32Array(1600);
+    for (let i = 0; i < farSignal.length; i++) {
+      farSignal[i] = 0.03 * Math.sin((2 * Math.PI * 1000 * i) / YAMNET_SAMPLE_RATE);
+    }
+    const boosted = conditionYamnetBuffer(farSignal, 16);
+    expect(boosted.gain).toBe(6);
+    let maxAbs = 0;
+    for (let i = 0; i < boosted.samples.length; i++) {
+      maxAbs = Math.max(maxAbs, Math.abs(boosted.samples[i]));
+    }
+    expect(maxAbs).toBeCloseTo(0.18, 2);
+
+    const closeSignal = new Float32Array(1600).fill(0.35);
+    const untouchedLoud = conditionYamnetBuffer(closeSignal, 30);
+    expect(untouchedLoud.gain).toBe(1);
+    expect(untouchedLoud.samples).toBe(closeSignal);
   });
 });

@@ -213,7 +213,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 21_000,
       dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.5 }, 21_000),
+      yamnet: makeYamnet({ Knock: 0.42 }, 21_000),
       dspDoublePulseDetected: false,
     });
     expect(uncorroborated.alert).toBeNull();
@@ -222,7 +222,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 21_200,
       dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.5 }, 21_200),
+      yamnet: makeYamnet({ Knock: 0.42 }, 21_200),
       dspDoublePulseDetected: true,
     });
     expect(corroborated.alert?.triggerId).toBe('knock');
@@ -234,7 +234,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 22_000,
       dsp: sharpLoudKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ 'Thump, thud': 0.54 }, 22_000),
+      yamnet: makeYamnet({ 'Thump, thud': 0.46 }, 22_000),
       dspDoublePulseDetected: false,
     });
     expect(sharpSingle.alert?.triggerId).toBe('knock');
@@ -245,7 +245,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 22_500,
       dsp: sharpLoudKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ 'Thump, thud': 0.54, Music: 0.36 }, 22_500),
+      yamnet: makeYamnet({ 'Thump, thud': 0.46, Music: 0.36 }, 22_500),
       dspDoublePulseDetected: false,
     });
     expect(suppressedSharp.alert).toBeNull();
@@ -255,7 +255,7 @@ describe('HybridFusionEngine (v2)', () => {
       nowMs: 25_000,
       dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ 'Thump, thud': 0.62 }, 25_000),
+      yamnet: makeYamnet({ 'Thump, thud': 0.54 }, 25_000),
       dspDoublePulseDetected: false,
     });
     expect(strongSingle.alert?.triggerId).toBe('knock');
@@ -279,7 +279,7 @@ describe('HybridFusionEngine (v2)', () => {
 
     const quietKnock = engine3.evaluate({
       nowMs: 30_500,
-      dsp: { ...sharpLoudKnockDsp, rmsSnrDb: 12 },
+      dsp: { ...sharpLoudKnockDsp, rmsSnrDb: 9 },
       baseline: quietBase,
       yamnet: makeYamnet({ Knock: 0.9 }, 30_500),
       dspDoublePulseDetected: true,
@@ -318,16 +318,26 @@ describe('HybridFusionEngine (v2)', () => {
     expect(f2.alert?.triggerId).toBe('alarm_beep');
     expect(f2.alert?.categoryId).toBe('alarms');
 
-    // Single strong smoke detector fires immediately
+    // Emergency alarms fire immediately on frame 1 even for moderate or distant muffled scores
     const engine2 = new HybridFusionEngine();
-    const high = engine2.evaluate({
+    const immediateEmergency = engine2.evaluate({
       nowMs: 10_000,
-      dsp,
+      dsp: makeDsp({ tonalityDb: 5, effectiveSnrDb: 6 }),
       baseline,
-      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.8 }, 10_000),
+      yamnet: makeYamnet({ 'Smoke detector, smoke alarm': 0.42 }, 10_000),
     });
-    expect(high.alert?.triggerId).toBe('emergency_siren');
-    expect(high.alert?.categoryId).toBe('emergency');
+    expect(immediateEmergency.alert?.triggerId).toBe('emergency_siren');
+    expect(immediateEmergency.alert?.categoryId).toBe('emergency');
+
+    // Echoed room ambience ('Inside, small room') does not suppress real alerts
+    const echoedRoom = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ tonalityDb: 6, effectiveSnrDb: 9 }),
+      baseline,
+      yamnet: makeYamnet({ 'Inside, small room': 0.8, 'Smoke detector, smoke alarm': 0.42 }, 10_000),
+    });
+    expect(echoedRoom.suppression.active).toBe(false);
+    expect(echoedRoom.alert?.triggerId).toBe('emergency_siren');
   });
 
   it('folds smoke alarms and every siren into one emergency trigger', () => {
@@ -378,8 +388,7 @@ describe('HybridFusionEngine (v2)', () => {
 
     const alarmWithTv = new HybridFusionEngine();
     const tvFrame = makeYamnet({ Television: 0.7, 'Smoke detector, smoke alarm': 0.8 });
-    alarmWithTv.evaluate({ nowMs: 10_000, dsp, baseline, yamnet: tvFrame });
-    const emergency = alarmWithTv.evaluate({ nowMs: 10_300, dsp, baseline, yamnet: tvFrame });
+    const emergency = alarmWithTv.evaluate({ nowMs: 10_000, dsp, baseline, yamnet: tvFrame });
     expect(emergency.alert?.triggerId).toBe('emergency_siren');
   });
 
@@ -402,6 +411,15 @@ describe('HybridFusionEngine (v2)', () => {
     });
     expect(sharp.alert?.triggerId).toBe('clap_snap');
     expect(sharp.alert?.categoryId).toBe('people');
+
+    // Far-away or echoed finger snap with lower frame-averaged rmsSnrDb still fires immediately
+    const farSnap = new HybridFusionEngine().evaluate({
+      nowMs: 10_000,
+      dsp: makeDsp({ crestFactorDb: 7.0, rmsSnrDb: 5, bandSnrDb: 9, effectiveSnrDb: 9 }),
+      baseline,
+      yamnet: makeYamnet({ 'Finger snapping': 0.4 }),
+    });
+    expect(farSnap.alert?.triggerId).toBe('clap_snap');
   });
 
   it('skips disabled triggers completely (0% false-alarm surface)', () => {
@@ -446,10 +464,9 @@ describe('HybridFusionEngine (v2)', () => {
     expect(suppressed.alert).toBeNull();
     expect(suppressed.suppression.active).toBe(true);
 
-    // Emergency alerts still break through even when top-1 is ignored
+    // Emergency alerts still break through immediately even when top-1 is ignored
     const alarmFrame = makeYamnet({ Television: 0.72, 'Smoke detector, smoke alarm': 0.92 });
-    engine.evaluate({ nowMs: 10_500, dsp, baseline, yamnet: alarmFrame });
-    const emergency = engine.evaluate({ nowMs: 10_800, dsp, baseline, yamnet: alarmFrame });
+    const emergency = engine.evaluate({ nowMs: 10_500, dsp, baseline, yamnet: alarmFrame });
     expect(emergency.alert?.triggerId).toBe('emergency_siren');
   });
 

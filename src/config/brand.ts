@@ -2,9 +2,9 @@ export const BRAND = {
   /** Single-source working title — change here to rename app & PWA manifest. */
   name: 'HuliHoot',
   shortName: 'HuliHoot',
-  tagline: 'Hear the room with your headphones on',
+  tagline: 'Private. Instant. Aware.',
   description:
-    'HuliHoot listens to the room for you and lets you know about a knock, a doorbell, or an alarm. Works offline. Audio never leaves your device.',
+    'HuliHoot turns everyday room sounds—knocks, doorbells, alarms, and sudden noises—into instant visual and vibration alerts. Built for surroundings awareness, hard-of-hearing users, and everyday focus. Works offline; audio never leaves your device.',
   version: '0.2.0',
   themeColor: '#F7F6F2',
   backgroundColor: '#F7F6F2',

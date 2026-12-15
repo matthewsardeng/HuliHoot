@@ -115,7 +115,6 @@ export function evaluateAudioClipWithModel(params: {
   });
 
   const dspFrames = analyzeClipDspFrames(pcm, sampleRate, baseline, 10_000);
-  const yamnetChunks = yamnet.classifyChunks(pcm, sampleRate, 10_000);
 
   let peakSnrDb = 0;
   let peakCrestDb = 0;
@@ -126,6 +125,8 @@ export function evaluateAudioClipWithModel(params: {
     if (frame.crestFactorDb > peakCrestDb) peakCrestDb = frame.crestFactorDb;
     if (frame.tonalityDb > peakTonalityDb) peakTonalityDb = frame.tonalityDb;
   }
+
+  const yamnetChunks = yamnet.classifyChunks(pcm, sampleRate, 10_000, peakSnrDb);
 
   // Pick the most energetic DSP frame for each YAMNet chunk window
   const chunkCount = Math.max(1, yamnetChunks.length);

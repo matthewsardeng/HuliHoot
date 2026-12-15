@@ -4,8 +4,52 @@ import type { YamnetCategoryScore, YamnetFrame } from './types';
 export const YAMNET_SAMPLE_RATE = 16000;
 /** YAMNet receptive field is 0.975 seconds = 15,600 samples at 16 kHz. */
 export const YAMNET_WINDOW_SAMPLES = 15600;
+export const YAMNET_GAIN_MIN_SNR_DB = 5.5;
+export const YAMNET_GAIN_MIN_PEAK = 0.003;
+export const YAMNET_GAIN_TARGET_PEAK = 0.22;
+export const YAMNET_GAIN_MAX = 6;
 const LOCAL_WASM_ROOT = '/models';
 const LOCAL_MODEL_PATH = '/models/yamnet.tflite';
+
+/**
+ * Computes an SNR-gated soft peak gain for the 16 kHz audio buffer fed into YAMNet
+ * so far-away sounds rise above YAMNet's log(mel + 0.001) floor without ever
+ * amplifying silence or calibrated steady room noise.
+ */
+export function computeYamnetGain(samples: Float32Array, effectiveSnrDb?: number): number {
+  if (effectiveSnrDb !== undefined && effectiveSnrDb < YAMNET_GAIN_MIN_SNR_DB) {
+    return 1;
+  }
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak <= YAMNET_GAIN_MIN_PEAK || peak >= YAMNET_GAIN_TARGET_PEAK) {
+    return 1;
+  }
+  return Math.min(YAMNET_GAIN_MAX, YAMNET_GAIN_TARGET_PEAK / peak);
+}
+
+/**
+ * Returns a soft-gain-conditioned copy of a 16 kHz buffer for YAMNet inference only,
+ * leaving raw PCM and calibrated DSP metrics untouched.
+ */
+export function conditionYamnetBuffer(
+  samples: Float32Array,
+  effectiveSnrDb?: number,
+): { samples: Float32Array; gain: number } {
+  const gain = computeYamnetGain(samples, effectiveSnrDb);
+  if (gain <= 1.01) {
+    return { samples, gain: 1 };
+  }
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i] * gain;
+    out[i] = v > 0.98 ? 0.98 : v < -0.98 ? -0.98 : v;
+  }
+  return { samples: out, gain };
+}
 
 /**
  * Resamples mono PCM float audio from any browser rate (e.g. 48 kHz / 44.1 kHz)
@@ -208,13 +252,14 @@ export class YamnetRunner {
 
   /**
    * Pushes raw audio chunk into the 0.975s 16 kHz volatile ring buffer and runs
-   * YAMNet inference whenever `hopMs` (default 300ms) of fresh audio has accumulated.
+   * YAMNet inference whenever `hopMs` (default 150ms) of fresh audio has accumulated.
    */
   pushAndMaybeClassify(
     samples: Float32Array,
     sampleRate: number,
     timestampMs: number,
-    hopMs = 300,
+    hopMs = 150,
+    effectiveSnrDb?: number,
   ): YamnetFrame | null {
     if (!this.classifier) return null;
 
@@ -237,7 +282,8 @@ export class YamnetRunner {
     ordered.set(this.ring.subarray(this.writeIndex), 0);
     ordered.set(this.ring.subarray(0, this.writeIndex), tailLen);
 
-    return this.classifyBuffer(ordered, YAMNET_SAMPLE_RATE, timestampMs);
+    const { samples: conditioned } = conditionYamnetBuffer(ordered, effectiveSnrDb);
+    return this.classifyBuffer(conditioned, YAMNET_SAMPLE_RATE, timestampMs);
   }
 
   /**
@@ -269,14 +315,17 @@ export class YamnetRunner {
     samples: Float32Array,
     sampleRate: number,
     startTimestampMs = performance.now(),
+    effectiveSnrDb?: number,
   ): YamnetFrame[] {
     if (!this.classifier) {
       throw new Error('YamnetRunner not initialized. Call init() first.');
     }
 
     const pcm16k = resampleTo16k(samples, sampleRate);
+    const modelInput =
+      effectiveSnrDb !== undefined ? conditionYamnetBuffer(pcm16k, effectiveSnrDb).samples : pcm16k;
     const t0 = performance.now();
-    const results = this.classifier.classify(pcm16k, YAMNET_SAMPLE_RATE);
+    const results = this.classifier.classify(modelInput, YAMNET_SAMPLE_RATE);
     const totalLatencyMs = performance.now() - t0;
     const perChunkLatency = Number((totalLatencyMs / Math.max(1, results.length)).toFixed(1));
 

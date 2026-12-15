@@ -27,6 +27,8 @@ import {
   DEFAULT_TRIGGER_COOLDOWN_MS,
   SENSITIVITY_STEP,
   type CalibrationState,
+  type MicCheckClip,
+  type MicCheckState,
   type MonitorStatus,
   type SensitivityOffsets,
   type TeachState,
@@ -67,6 +69,7 @@ export interface SoundMonitorState {
   customFingerprint: CustomFingerprint | null;
   calibration: CalibrationState;
   teach: TeachState;
+  micCheck: MicCheckState;
   liveDsp: DspFrameMetrics | null;
   liveYamnet: YamnetFrame | null;
   liveDecision: FusionDecision | null;
@@ -191,6 +194,11 @@ export class SoundMonitor {
     resolve: (fp: CustomFingerprint | null) => void;
     timerId: ReturnType<typeof setTimeout> | null;
   } | null = null;
+  private pendingMicCheck: {
+    promise: Promise<MicCheckClip | null>;
+    resolve: (clip: MicCheckClip | null) => void;
+    timerId: ReturnType<typeof setTimeout> | null;
+  } | null = null;
 
   private pendingTelemetryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTelemetryNotifyMs = -Infinity;
@@ -242,6 +250,11 @@ export class SoundMonitor {
         progress: 0,
         label: '',
         lastResult: initialFingerprints[initialFingerprints.length - 1] ?? null,
+      },
+      micCheck: {
+        active: false,
+        progress: 0,
+        clip: null,
       },
       liveDsp: null,
       liveYamnet: null,
@@ -343,6 +356,8 @@ export class SoundMonitor {
       onCalibrationComplete: (baseline) => this.handleCalibrationComplete(baseline),
       onTeachProgress: (progress) => this.handleTeachProgress(progress),
       onTeachComplete: (fp) => this.handleTeachComplete(fp),
+      onMicCheckProgress: (progress) => this.handleMicCheckProgress(progress),
+      onMicCheckComplete: (clip) => this.handleMicCheckComplete(clip),
     };
   }
 
@@ -423,6 +438,12 @@ export class SoundMonitor {
           break;
         case 'teachComplete':
           this.handleTeachComplete(msg.fingerprint);
+          break;
+        case 'micCheckProgress':
+          this.handleMicCheckProgress(msg.progress);
+          break;
+        case 'micCheckComplete':
+          this.handleMicCheckComplete(msg.clip);
           break;
       }
     };
@@ -582,6 +603,7 @@ export class SoundMonitor {
         liveDsp: null,
         calibration: { ...this.state.calibration, active: false, progress: 0 },
         teach: { ...this.state.teach, active: false, progress: 0 },
+        micCheck: { active: false, progress: 0, clip: null },
       });
     }
   }
@@ -671,6 +693,57 @@ export class SoundMonitor {
     });
     this.sendEngineMessage({ type: 'startTeach', label: cleanLabel, durationMs, icon });
     return promise;
+  }
+
+  async startMicCheck(durationMs = 3000): Promise<MicCheckClip | null> {
+    if (this.disposed) return null;
+    if (this.pendingMicCheck) {
+      return this.pendingMicCheck.promise;
+    }
+    if (this.pendingCalibration) {
+      this.cancelCalibrationOnly();
+    }
+    if (this.pendingTeach) {
+      this.cancelTeachOnly();
+    }
+    if (!this.mic?.isArmed()) {
+      await this.arm();
+    }
+    if (this.disposed || !this.mic?.isArmed()) {
+      return null;
+    }
+
+    let resolveCheck!: (clip: MicCheckClip | null) => void;
+    const promise = new Promise<MicCheckClip | null>((resolve) => {
+      resolveCheck = resolve;
+    });
+
+    const timerId = setTimeout(() => {
+      if (this.pendingMicCheck?.promise === promise) {
+        this.pendingMicCheck = null;
+        this.sendEngineMessage({ type: 'cancelMicCheck' });
+        this.patchImmediate({
+          micCheck: { ...this.state.micCheck, active: false, progress: 0 },
+        });
+        resolveCheck(null);
+      }
+    }, durationMs + 5000);
+
+    this.pendingMicCheck = { promise, resolve: resolveCheck, timerId };
+    this.patchImmediate({
+      micCheck: { active: true, progress: 0, clip: null },
+    });
+    this.sendEngineMessage({ type: 'startMicCheck', durationMs });
+    return promise;
+  }
+
+  clearMicCheck(): void {
+    this.cancelMicCheckOnly();
+    if (!this.disposed) {
+      this.patchImmediate({
+        micCheck: { active: false, progress: 0, clip: null },
+      });
+    }
   }
 
   clearCustomSound(): void {
@@ -976,6 +1049,12 @@ export class SoundMonitor {
       case 'cancelTeach':
         core.cancelTeach();
         break;
+      case 'startMicCheck':
+        core.startMicCheck(msg.durationMs);
+        break;
+      case 'cancelMicCheck':
+        core.cancelMicCheck();
+        break;
       case 'clearCustomSound':
         core.clearCustomSound();
         break;
@@ -1207,9 +1286,42 @@ export class SoundMonitor {
     pending.resolve(null);
   }
 
+  private handleMicCheckProgress(progress: number): void {
+    if (this.disposed || !this.pendingMicCheck) return;
+    this.patchImmediate({
+      micCheck: { ...this.state.micCheck, active: true, progress },
+    });
+  }
+
+  private handleMicCheckComplete(clip: MicCheckClip): void {
+    if (this.disposed) return;
+    const pending = this.pendingMicCheck;
+    this.pendingMicCheck = null;
+    if (pending?.timerId) clearTimeout(pending.timerId);
+
+    this.patchImmediate({
+      micCheck: {
+        active: false,
+        progress: 1,
+        clip,
+      },
+    });
+    pending?.resolve(clip);
+  }
+
+  private cancelMicCheckOnly(): void {
+    const pending = this.pendingMicCheck;
+    if (!pending) return;
+    this.pendingMicCheck = null;
+    if (pending.timerId) clearTimeout(pending.timerId);
+    this.sendEngineMessage({ type: 'cancelMicCheck' });
+    pending.resolve(null);
+  }
+
   private cancelInFlightCaptures(): void {
     this.cancelCalibrationOnly();
     this.cancelTeachOnly();
+    this.cancelMicCheckOnly();
   }
 
   private clearTelemetryTimer(): void {
