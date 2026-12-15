@@ -104,11 +104,15 @@ describe('Document chrome theme & standby sync', () => {
       dataset: {} as Record<string, string | undefined>,
       style: { colorScheme: '', backgroundColor: '' },
     } as unknown as HTMLElement;
+    const fakeBody = {
+      style: { colorScheme: '', backgroundColor: '' },
+    };
 
     const origDoc = globalThis.document;
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
       value: {
+        body: fakeBody,
         getElementById: (id: string) =>
           id === 'hoot-theme-color' ? themeMeta : id === 'hoot-color-scheme' ? schemeMeta : null,
         querySelector: () => null,
@@ -119,6 +123,8 @@ describe('Document chrome theme & standby sync', () => {
       expect(fakeRoot.dataset.theme).toBe('dark');
       expect(fakeRoot.style.colorScheme).toBe('dark');
       expect(fakeRoot.style.backgroundColor).toBe('#111110');
+      expect(fakeBody.style.colorScheme).toBe('dark');
+      expect(fakeBody.style.backgroundColor).toBe('#111110');
       expect(themeMeta.attrs.get('content')).toBe('#111110');
       expect(schemeMeta.attrs.get('content')).toBe('dark');
 
@@ -126,6 +132,8 @@ describe('Document chrome theme & standby sync', () => {
       expect(fakeRoot.dataset.theme).toBe('light');
       expect(fakeRoot.style.colorScheme).toBe('light');
       expect(fakeRoot.style.backgroundColor).toBe('#F7F6F2');
+      expect(fakeBody.style.colorScheme).toBe('light');
+      expect(fakeBody.style.backgroundColor).toBe('#F7F6F2');
       expect(themeMeta.attrs.get('content')).toBe('#F7F6F2');
       expect(schemeMeta.attrs.get('content')).toBe('light');
 
@@ -133,6 +141,8 @@ describe('Document chrome theme & standby sync', () => {
       applyStandby(true, fakeRoot);
       expect(fakeRoot.style.colorScheme).toBe('dark');
       expect(fakeRoot.style.backgroundColor).toBe('#000000');
+      expect(fakeBody.style.colorScheme).toBe('dark');
+      expect(fakeBody.style.backgroundColor).toBe('#000000');
       expect(themeMeta.attrs.get('content')).toBe('#000000');
       expect(schemeMeta.attrs.get('content')).toBe('dark');
 
@@ -140,6 +150,8 @@ describe('Document chrome theme & standby sync', () => {
       applyStandby(false, fakeRoot);
       expect(fakeRoot.style.colorScheme).toBe('light');
       expect(fakeRoot.style.backgroundColor).toBe('#F7F6F2');
+      expect(fakeBody.style.colorScheme).toBe('light');
+      expect(fakeBody.style.backgroundColor).toBe('#F7F6F2');
       expect(themeMeta.attrs.get('content')).toBe('#F7F6F2');
       expect(schemeMeta.attrs.get('content')).toBe('light');
     } finally {

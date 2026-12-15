@@ -81,10 +81,25 @@ export function QrCodeScanner({ onCodeDetected, onCancel }: QrCodeScannerProps) 
           audio: false,
         });
       } catch (err) {
-        if (!active) return;
-        setStatus('error');
-        setErrorMessage(mapCameraError(err));
-        return;
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'OverconstrainedError' || errName === 'NotFoundError') {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          } catch (fallbackErr) {
+            if (!active) return;
+            setStatus('error');
+            setErrorMessage(mapCameraError(fallbackErr));
+            return;
+          }
+        } else {
+          if (!active) return;
+          setStatus('error');
+          setErrorMessage(mapCameraError(err));
+          return;
+        }
       }
 
       if (!active) {
@@ -177,8 +192,17 @@ export function QrCodeScanner({ onCodeDetected, onCancel }: QrCodeScannerProps) 
               // Fall back to bundled jsQR if native BarcodeDetector fails at runtime
               nativeDetector = null;
               if (!jsQrFn) {
-                const mod = await import('jsqr');
-                jsQrFn = mod.default;
+                try {
+                  const mod = await import('jsqr');
+                  jsQrFn = mod.default;
+                } catch {
+                  if (active) {
+                    setStatus('error');
+                    setErrorMessage('Could not load the QR scanner. Enter the 6-character code below.');
+                  }
+                  stopEverything();
+                  return;
+                }
               }
             }
           }

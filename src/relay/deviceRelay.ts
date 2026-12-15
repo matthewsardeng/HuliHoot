@@ -127,18 +127,30 @@ export function extractPairCodeFromQrPayload(raw: string | null | undefined): st
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.includes('pair=')) {
+  if (/pair=/i.test(trimmed)) {
     try {
       const url = trimmed.startsWith('?')
         ? new URL(`https://hulihoot.local/${trimmed}`)
         : /^https?:\/\//i.test(trimmed)
           ? new URL(trimmed)
           : new URL(`https://${trimmed}`);
-      const param = url.searchParams.get('pair');
+      let param: string | null = null;
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k.toLowerCase() === 'pair') {
+          param = v;
+          break;
+        }
+      }
+      if (!param && url.hash) {
+        const hashMatch = /(?:^|[#&?])pair=([^&#\s]+)/i.exec(url.hash);
+        if (hashMatch) {
+          param = decodeURIComponent(hashMatch[1]);
+        }
+      }
       const code = normalizeRoomCode(param);
       if (code) return code;
     } catch {
-      const match = /[?&]pair=([^&#\s]+)/i.exec(trimmed);
+      const match = /(?:^|[?&#])pair=([^&#\s]+)/i.exec(trimmed);
       if (match) {
         const code = normalizeRoomCode(decodeURIComponent(match[1]));
         if (code) return code;
@@ -570,7 +582,7 @@ export function createSupabaseRelayTransport(
       const ch = client.channel(channelName, {
         config: {
           broadcast: { self: false },
-          presence: { key: selfPeer.id },
+          presence: { key: selfPeer.id, enabled: true },
         },
       });
       channel = ch;
@@ -945,6 +957,35 @@ export class DeviceRelay {
       peers: [],
       errorMessage: null,
     });
+  }
+
+  /**
+   * Re-establishes an active account or Quick Room relay channel after an
+   * offline drop or mobile background socket closure, or refreshes presence
+   * if already connected.
+   */
+  async reconnectIfNeeded(): Promise<void> {
+    if (this.disposed) return;
+    if (this.state.mode === 'account') {
+      if (!this.accountUserId || !this.state.autoPairEnabled) return;
+      if (this.state.status === 'error' || this.state.status === 'disconnected') {
+        await this.connectChannel(`hoot-acct-${this.accountUserId}`, `acct:${this.accountUserId}`);
+        return;
+      }
+      if (this.state.status === 'connected') {
+        await this.pushPresenceUpdate();
+      }
+      return;
+    }
+    if (this.state.mode === 'room' && this.state.roomCode) {
+      if (this.state.status === 'error' || this.state.status === 'disconnected') {
+        await this.connectChannel(`hoot-room-${this.state.roomCode}`, this.state.roomCode);
+        return;
+      }
+      if (this.state.status === 'connected') {
+        await this.pushPresenceUpdate();
+      }
+    }
   }
 
   private async connectAccountChannel(userId: string): Promise<void> {

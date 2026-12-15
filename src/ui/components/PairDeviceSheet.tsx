@@ -333,9 +333,7 @@ export function PairDeviceSheet({
                 role="switch"
                 className="hoot-switch"
                 checked={relay.autoPairEnabled}
-                onChange={(event) =>
-                  actions.setRelayMode(event.target.checked ? 'account' : 'off')
-                }
+                onChange={(event) => actions.setAutoPairEnabled(event.target.checked)}
               />
             </label>
           </div>

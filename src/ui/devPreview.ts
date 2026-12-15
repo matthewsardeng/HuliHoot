@@ -29,6 +29,10 @@ export function syncDocumentChrome(root: HTMLElement = document.documentElement)
   root.style.backgroundColor = themeColor;
 
   if (typeof document !== 'undefined') {
+    if (document.body) {
+      document.body.style.colorScheme = effectiveScheme;
+      document.body.style.backgroundColor = themeColor;
+    }
     const themeMeta =
       document.getElementById('hoot-theme-color') ??
       document.querySelector('meta[name="theme-color"]');

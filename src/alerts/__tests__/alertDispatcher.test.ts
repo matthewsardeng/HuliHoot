@@ -895,4 +895,95 @@ describe('WakeLockManager lifecycle and visibility re-acquisition', () => {
     expect(result.chimePlayed).toBe(false);
     dispatcher.dispose();
   });
+
+  it('tracks multiple stacked window Notifications independently and closes shared SW tag by alertId across reloads', async () => {
+    const created: Array<{ title: string; close: ReturnType<typeof vi.fn>; onclose: (() => void) | null }> = [];
+    class StackedFakeNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      close = vi.fn();
+      constructor(title: string) {
+        created.push({ title, close: this.close, onclose: null });
+      }
+    }
+
+    const dispatcher = new AlertDispatcher({
+      env: {
+        document: null,
+        vibrate: null,
+        NotificationCtor: StackedFakeNotif as unknown as typeof Notification,
+        showServiceWorkerNotification: null,
+        closeServiceWorkerNotifications: null,
+        createAudioContext: null,
+      },
+    });
+
+    await dispatcher.dispatch(makeAlert('doorbell', { id: 'win-1', label: 'Doorbell' }), {
+      osNotification: true,
+      osNotificationStack: true,
+      tabFlash: false,
+    });
+    await dispatcher.dispatch(makeAlert('knock', { id: 'win-2', label: 'Door Knock' }), {
+      osNotification: true,
+      osNotificationStack: true,
+      tabFlash: false,
+    });
+    expect(created).toHaveLength(2);
+
+    // Dismissing win-1 closes ONLY win-1, leaving win-2 open
+    await dispatcher.dismissAlertNotification('win-1');
+    expect(created[0].close).toHaveBeenCalledTimes(1);
+    expect(created[1].close).not.toHaveBeenCalled();
+
+    // Dismissing all closes remaining win-2
+    await dispatcher.dismissAllAlertNotifications();
+    expect(created[1].close).toHaveBeenCalledTimes(1);
+    dispatcher.dispose();
+
+    // Reloaded/second-tab dispatcher (empty in-memory tag map) closes hoot-latest with alertId filter
+    const closerCalls: Array<{ tag: string; alertId?: string }> = [];
+    const reloadedDispatcher = new AlertDispatcher({
+      env: {
+        document: null,
+        vibrate: null,
+        NotificationCtor: null,
+        showServiceWorkerNotification: null,
+        closeServiceWorkerNotifications: async (tag: string, alertId?: string) => {
+          closerCalls.push({ tag, alertId });
+        },
+        createAudioContext: null,
+      },
+    });
+    await reloadedDispatcher.dismissAlertNotification('evt-remote-reloaded');
+    expect(closerCalls).toContainEqual({ tag: 'hoot-latest', alertId: 'evt-remote-reloaded' });
+    reloadedDispatcher.dispose();
+  });
+
+  it('re-acquires Wake Lock on visibilitychange when sentinel.released is already true', async () => {
+    const doc = new FakeDocument();
+    const s1 = new FakeWakeLockSentinel();
+    const s2 = new FakeWakeLockSentinel();
+    const wakeLock = {
+      request: vi.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2),
+    };
+    const manager = new WakeLockManager({
+      document: doc as unknown as Document,
+      wakeLock,
+    });
+
+    expect(await manager.setDesired(true)).toBe(true);
+    expect(manager.isActive()).toBe(true);
+
+    // Simulate OS marking sentinel released without firing release event yet
+    s1.released = true;
+    doc.setVisibility('visible');
+
+    await vi.waitFor(() => {
+      expect(wakeLock.request).toHaveBeenCalledTimes(2);
+      expect(manager.isActive()).toBe(true);
+    });
+    manager.dispose();
+  });
 });

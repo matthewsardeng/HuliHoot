@@ -417,6 +417,14 @@ describe('DeviceRelay routing & presence', () => {
     expect(trackedPayloads.length).toBeGreaterThanOrEqual(1);
     expect(trackedPayloads[0].name).toBe('Living Room Phone');
     expect(trackedPayloads[0].listening).toBe(true);
+    expect(fakeClient.channel).toHaveBeenCalledWith(
+      'hoot-acct-u1',
+      expect.objectContaining({
+        config: expect.objectContaining({
+          presence: { key: 'self-1', enabled: true },
+        }),
+      }),
+    );
 
     // Duplicate entries for peer-2 should be deduplicated to the newest entry
     presenceHandlers.join?.forEach((fn) => fn());
@@ -466,5 +474,46 @@ describe('DeviceRelay routing & presence', () => {
         value: origNav,
       });
     }
+  });
+
+  it('extracts pair codes from case-insensitive query and hash URLs and reconnects after channel error', async () => {
+    expect(extractPairCodeFromQrPayload('https://hulihoot.vercel.app/?PAIR=ab12cd')).toBe('AB12CD');
+    expect(extractPairCodeFromQrPayload('https://hulihoot.vercel.app/#pair=k7m4qp')).toBe('K7M4QP');
+    expect(extractPairCodeFromQrPayload('https://hulihoot.vercel.app/#foo=1&PAIR=z9x8c7')).toBe('Z9X8C7');
+
+    let attempts = 0;
+    let statusCb: ((status: 'connected' | 'error' | 'disconnected', err?: string | null) => void) | null = null;
+    const relay = new DeviceRelay({
+      deviceId: 'dev-reconnect',
+      transportFactory: () => ({
+        kind: 'custom',
+        async connect(_channelName, _selfPeer, handlers) {
+          attempts += 1;
+          statusCb = handlers.onStatusChange;
+          if (attempts === 1) {
+            handlers.onStatusChange('connected', null);
+            return 'connected';
+          }
+          handlers.onStatusChange('connected', null);
+          return 'connected';
+        },
+        async send() {},
+        async updatePresence() {},
+        async disconnect() {},
+      }),
+    });
+
+    await relay.setAccountContext('user-reconnect');
+    expect(relay.getState().status).toBe('connected');
+    expect(attempts).toBe(1);
+
+    // Simulate mobile sleep / network channel drop
+    statusCb!('error', 'Socket dropped');
+    expect(relay.getState().status).toBe('error');
+
+    await relay.reconnectIfNeeded();
+    expect(attempts).toBe(2);
+    expect(relay.getState().status).toBe('connected');
+    relay.dispose();
   });
 });
