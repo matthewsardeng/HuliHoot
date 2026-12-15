@@ -310,6 +310,7 @@ export interface RelayState {
   role: DeviceRole;
   deviceName: string;
   mode: RelayMode;
+  autoPairEnabled: boolean;
   roomCode: string | null;
   status: RelayStatus;
   peers: RelayPeer[];
@@ -321,6 +322,7 @@ export const DEFAULT_RELAY_STATE: RelayState = {
   role: 'both',
   deviceName: 'This Device',
   mode: 'off',
+  autoPairEnabled: true,
   roomCode: null,
   status: 'disconnected',
   peers: [],
@@ -385,7 +387,9 @@ export interface HootSnapshot {
   /** Legacy compatibility field synced with delivery.chimeEnabled */
   outputMode: OutputMode;
   standbyActive: boolean;
+  preventSleep: boolean;
   wakeLockActive: boolean;
+  notificationPermission: NotificationPermission | 'unsupported';
   enabledTriggers: Record<string, boolean>;
   sensitivityOffsets: SensitivityOffsets;
   addedLibrarySounds: string[];
@@ -441,6 +445,9 @@ export interface HootActions {
   ): void;
   clearDeliveryOverrides(): void;
   testAlertDelivery(triggerId?: TriggerId): void;
+  requestNotificationPermission(): Promise<NotificationPermission | 'unsupported'>;
+  sendTestSystemNotification(): Promise<boolean>;
+  setPreventSleep(enabled: boolean): void;
   setStandbyActive(active: boolean): Promise<void>;
   dismissAlert(alertId: string): void;
   dismissAllAlerts(): void;

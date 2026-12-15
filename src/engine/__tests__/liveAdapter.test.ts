@@ -798,11 +798,289 @@ describe('LiveHootAdapter', () => {
     await adapter.actions.signInWithEmail('demo@hulihoot.app', 'secret123', { autoEnableSync: true });
     expect(adapter.getSnapshot().account.status).toBe('authenticated');
     expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(true);
+    expect(adapter.getSnapshot().relay.autoPairEnabled).toBe(true);
+    expect(adapter.getSnapshot().relay.mode).toBe('account');
 
     await adapter.actions.signOut();
+    expect(adapter.getSnapshot().account.status).toBe('guest');
+    expect(adapter.getSnapshot().relay.mode).toBe('off');
+
     await adapter.actions.signUpWithEmail('fresh@hulihoot.app', 'secret123');
     expect(adapter.getSnapshot().account.status).toBe('authenticated');
     expect(adapter.getSnapshot().account.cloudSyncConsent).toBe(true);
+    expect(adapter.getSnapshot().relay.autoPairEnabled).toBe(true);
+    expect(adapter.getSnapshot().relay.mode).toBe('account');
+
+    adapter.dispose();
+  });
+
+  it('syncs Got it and Clear all silently between paired devices while keeping auto-dismiss local-only', async () => {
+    vi.useFakeTimers();
+    const channels = new Map<
+      string,
+      Map<
+        string,
+        {
+          peer: {
+            id: string;
+            name: string;
+            role: 'both' | 'listener' | 'receiver';
+            listening: boolean;
+            lastSeenMs: number;
+          };
+          handlers: {
+            onBroadcast: (p: unknown) => void;
+            onPeersChange: (p: unknown[]) => void;
+            onStatusChange: (s: 'connected') => void;
+          };
+        }
+      >
+    >();
+    const makeTransportFactory = () => () => {
+      let chName = '';
+      let selfId = '';
+      return {
+        kind: 'custom' as const,
+        async connect(
+          channelName: string,
+          selfPeer: {
+            id: string;
+            name: string;
+            role: 'both' | 'listener' | 'receiver';
+            listening: boolean;
+            lastSeenMs: number;
+          },
+          handlers: {
+            onBroadcast: (p: unknown) => void;
+            onPeersChange: (p: unknown[]) => void;
+            onStatusChange: (s: 'connected') => void;
+          },
+        ) {
+          chName = channelName;
+          selfId = selfPeer.id;
+          let room = channels.get(channelName);
+          if (!room) {
+            room = new Map();
+            channels.set(channelName, room);
+          }
+          room.set(selfId, { peer: selfPeer, handlers });
+          handlers.onStatusChange('connected');
+          return 'connected' as const;
+        },
+        async send(packet: unknown) {
+          const room = channels.get(chName);
+          if (!room) return;
+          for (const [id, entry] of room.entries()) {
+            if (id !== selfId) entry.handlers.onBroadcast(packet);
+          }
+        },
+        async updatePresence() {},
+        async disconnect() {
+          channels.get(chName)?.delete(selfId);
+        },
+      };
+    };
+
+    const phoneClosedTags: string[] = [];
+    const pcClosedTags: string[] = [];
+    class GrantedNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+    }
+
+    const phoneAdapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({
+        env: {
+          document: null,
+          NotificationCtor: GrantedNotif as unknown as typeof Notification,
+          showServiceWorkerNotification: async () => {},
+          closeServiceWorkerNotifications: async (tag) => {
+            phoneClosedTags.push(tag);
+          },
+          vibrate: null,
+        },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      relay: new DeviceRelay({
+        deviceId: 'phone-sync',
+        initialRole: 'both',
+        initialDeviceName: 'Hallway Phone',
+        transportFactory: makeTransportFactory() as never,
+        forceFallbackCrypto: true,
+      }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    const pcAdapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({
+        env: {
+          document: null,
+          NotificationCtor: GrantedNotif as unknown as typeof Notification,
+          showServiceWorkerNotification: async () => {},
+          closeServiceWorkerNotifications: async (tag) => {
+            pcClosedTags.push(tag);
+          },
+          vibrate: null,
+        },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      relay: new DeviceRelay({
+        deviceId: 'pc-sync',
+        initialRole: 'receiver',
+        initialDeviceName: 'Desk PC',
+        transportFactory: makeTransportFactory() as never,
+        forceFallbackCrypto: true,
+      }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+
+    await Promise.all([phoneAdapter.whenHydrated(), pcAdapter.whenHydrated()]);
+    phoneAdapter.actions.updateDelivery({ autoDismissSec: 5, osNotificationStack: true });
+    pcAdapter.actions.updateDelivery({ autoDismissSec: 0, osNotificationStack: true });
+
+    const code = await phoneAdapter.actions.createRelayRoom();
+    await pcAdapter.actions.joinRelayRoom(code);
+
+    // 1) Alert fires on phone -> arrives on PC
+    phoneAdapter.actions.triggerSimulatedAlert('knock');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(phoneAdapter.getSnapshot().activeAlerts).toHaveLength(1);
+    expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(1);
+    const alert1Id = phoneAdapter.getSnapshot().activeAlerts[0].id;
+
+    // 2) Phone auto-dismiss expires after 5s -> local-only! PC still has the alert!
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(phoneAdapter.getSnapshot().activeAlerts).toHaveLength(0);
+    expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(1);
+    expect(pcAdapter.getSnapshot().activeAlerts[0].id).toBe(alert1Id);
+
+    // 3) Second alert fires on phone -> PC taps "Got it" -> clears BOTH PC and phone + phone OS notif
+    phoneAdapter.actions.triggerSimulatedAlert('doorbell');
+    await vi.advanceTimersByTimeAsync(20);
+    const alert2Id = phoneAdapter.getSnapshot().activeAlerts[0].id;
+    expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(2);
+
+    pcAdapter.actions.dismissAlert(alert2Id);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(phoneAdapter.getSnapshot().activeAlerts).toHaveLength(0);
+    expect(phoneClosedTags).toContain(`hoot-${alert2Id}`);
+    expect(pcClosedTags).toContain(`hoot-${alert2Id}`);
+    expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(1);
+
+    // 4) Phone taps "Clear all" -> clears remaining alert on PC too
+    phoneAdapter.actions.dismissAllAlerts();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(0);
+    expect(pcClosedTags).toContain('');
+
+    phoneAdapter.dispose();
+    pcAdapter.dispose();
+    vi.useRealTimers();
+  });
+
+  it('holds Wake Lock by default for preventSleep while listening, paired, or in standby, preserves custom OS notif settings on profile switch, and handles SW actions', async () => {
+    const wakeLock = {
+      request: vi.fn(async () => ({
+        released: false,
+        release: vi.fn(async () => {}),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    };
+    const swNotify = vi.fn(async () => {});
+    class GrantedNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+    }
+    let swMessageHandler: ((ev: MessageEvent) => void) | null = null;
+    const fakeNav = {
+      onLine: true,
+      serviceWorker: {
+        controller: {},
+        addEventListener: vi.fn((type: string, fn: (ev: MessageEvent) => void) => {
+          if (type === 'message') swMessageHandler = fn;
+        }),
+        removeEventListener: vi.fn(),
+      },
+    } as unknown as Navigator;
+
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db: new HootDb({ indexedDB: null }),
+      dispatcher: new AlertDispatcher({
+        env: {
+          document: null,
+          NotificationCtor: GrantedNotif as unknown as typeof Notification,
+          showServiceWorkerNotification: swNotify,
+          wakeLock,
+          vibrate: null,
+        },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: fakeNav,
+    });
+
+    await adapter.whenHydrated();
+    expect(adapter.getSnapshot().preventSleep).toBe(true);
+    expect(adapter.getSnapshot().notificationPermission).toBe('granted');
+
+    // Arming holds wake lock AND does NOT show sticky "HuliHoot is listening" notification
+    await adapter.actions.arm();
+    await vi.waitFor(() => expect(adapter.getSnapshot().wakeLockActive).toBe(true));
+    expect(swNotify).not.toHaveBeenCalled();
+
+    // Turning Prevent Sleep OFF releases wake lock immediately
+    adapter.actions.setPreventSleep(false);
+    expect(adapter.getSnapshot().preventSleep).toBe(false);
+    expect(adapter.getSnapshot().wakeLockActive).toBe(false);
+
+    // Turning Prevent Sleep back ON re-acquires while listening
+    adapter.actions.setPreventSleep(true);
+    await vi.waitFor(() => expect(adapter.getSnapshot().wakeLockActive).toBe(true));
+
+    // Custom OS notification settings are preserved when switching built-in profiles
+    adapter.actions.updateDelivery({
+      osNotification: true,
+      osNotificationSound: false,
+      osNotificationStack: true,
+    });
+    adapter.actions.selectProfile('gaming');
+    expect(adapter.getSnapshot().delivery.osNotification).toBe(true);
+    expect(adapter.getSnapshot().delivery.osNotificationSound).toBe(false);
+    expect(adapter.getSnapshot().delivery.osNotificationStack).toBe(true);
+    expect(adapter.getSnapshot().delivery.chimeEnabled).toBe(true);
+
+    // SW notification actions: Got it & Snooze 15m
+    adapter.actions.triggerSimulatedAlert('knock');
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(1);
+    const id1 = adapter.getSnapshot().activeAlerts[0].id;
+    swMessageHandler!({ data: { type: 'HOOT_DISMISS_ALERT', alertId: id1 } } as MessageEvent);
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(0);
+
+    adapter.actions.triggerSimulatedAlert('doorbell');
+    const id2 = adapter.getSnapshot().activeAlerts[0].id;
+    swMessageHandler!({ data: { type: 'HOOT_SNOOZE', minutes: 15, alertId: id2 } } as MessageEvent);
+    expect(adapter.getSnapshot().activeAlerts).toHaveLength(0);
+    expect(adapter.getSnapshot().snooze.untilMs).not.toBeNull();
+
+    // Test system notification fires SW notification directly
+    swNotify.mockClear();
+    expect(await adapter.actions.sendTestSystemNotification()).toBe(true);
+    expect(swNotify).toHaveBeenCalledTimes(1);
 
     adapter.dispose();
   });

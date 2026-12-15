@@ -42,6 +42,27 @@ export interface RelayWireAlertMessage {
   };
 }
 
+export type RelayWireDismissMessage =
+  | {
+      kind: 'dismiss';
+      senderId: string;
+      sentAtMs: number;
+      scope: 'single';
+      alertId: string;
+    }
+  | {
+      kind: 'dismiss';
+      senderId: string;
+      sentAtMs: number;
+      scope: 'all';
+    };
+
+export type RelayWireMessage = RelayWireAlertMessage | RelayWireDismissMessage;
+
+export type RelayDismissEvent =
+  | { scope: 'single'; alertId: string }
+  | { scope: 'all' };
+
 export interface RelayTransportHandlers {
   onBroadcast: (packet: EncryptedRelayPacket) => void;
   onPeersChange: (peers: RelayPeer[]) => void;
@@ -65,11 +86,13 @@ export interface DeviceRelayOptions {
   initialRole?: DeviceRole;
   initialDeviceName?: string;
   initialMuteLocalWhileRelaying?: boolean;
+  initialAutoPairEnabled?: boolean;
   getSupabaseClient?: () => SupabaseClient | null;
   transportFactory?: (channelName: string) => RelayTransport;
   forceFallbackCrypto?: boolean;
   onStateChange?: (state: RelayState) => void;
   onRemoteAlert?: (alert: AlertEvent) => void;
+  onRemoteDismiss?: (event: RelayDismissEvent) => void;
 }
 
 export function generateRelayRoomCode(): string {
@@ -93,6 +116,40 @@ export function normalizeRoomCode(raw: string | null | undefined): string | null
   const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (cleaned.length !== ROOM_CODE_LENGTH) return null;
   return cleaned;
+}
+
+/**
+ * Extracts a 6-character HuliHoot room code from a scanned QR code payload
+ * (either a pairing URL with `?pair=XXXXXX` or a bare 6-character room code).
+ */
+export function extractPairCodeFromQrPayload(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.includes('pair=')) {
+    try {
+      const url = trimmed.startsWith('?')
+        ? new URL(`https://hulihoot.local/${trimmed}`)
+        : /^https?:\/\//i.test(trimmed)
+          ? new URL(trimmed)
+          : new URL(`https://${trimmed}`);
+      const param = url.searchParams.get('pair');
+      const code = normalizeRoomCode(param);
+      if (code) return code;
+    } catch {
+      const match = /[?&]pair=([^&#\s]+)/i.exec(trimmed);
+      if (match) {
+        const code = normalizeRoomCode(decodeURIComponent(match[1]));
+        if (code) return code;
+      }
+    }
+    return null;
+  }
+
+  // Reject arbitrary URLs/paths that do not carry a `?pair=` parameter
+  if (/[/:?#]/.test(trimmed)) return null;
+  return normalizeRoomCode(trimmed);
 }
 
 function createPeerId(): string {
@@ -204,7 +261,7 @@ async function deriveAesGcmKey(secret: string): Promise<CryptoKey> {
  * crypto.subtle is unavailable in an insecure HTTP context).
  */
 export async function encryptRelayPayload(
-  payload: RelayWireAlertMessage,
+  payload: RelayWireMessage,
   secret: string,
   options?: { forceFallback?: boolean },
 ): Promise<EncryptedRelayPacket> {
@@ -259,7 +316,7 @@ export async function encryptRelayPayload(
 export async function decryptRelayPayload(
   packet: EncryptedRelayPacket,
   secret: string,
-): Promise<RelayWireAlertMessage | null> {
+): Promise<RelayWireMessage | null> {
   if (!packet || packet.v !== 1 || typeof packet.iv !== 'string' || typeof packet.ct !== 'string') {
     return null;
   }
@@ -299,19 +356,47 @@ export async function decryptRelayPayload(
       return null;
     }
 
-    const parsed = JSON.parse(jsonText) as Partial<RelayWireAlertMessage>;
-    if (
-      parsed.kind !== 'alert' ||
-      typeof parsed.senderId !== 'string' ||
-      !parsed.alert ||
-      typeof parsed.alert.id !== 'string' ||
-      typeof parsed.alert.triggerId !== 'string' ||
-      typeof parsed.alert.label !== 'string'
-    ) {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.senderId !== 'string' || !parsed.senderId) {
       return null;
     }
 
-    return parsed as RelayWireAlertMessage;
+    if (parsed.kind === 'alert') {
+      const alert = parsed.alert as Record<string, unknown> | undefined;
+      if (
+        !alert ||
+        typeof alert !== 'object' ||
+        typeof alert.id !== 'string' ||
+        typeof alert.triggerId !== 'string' ||
+        typeof alert.label !== 'string'
+      ) {
+        return null;
+      }
+      return parsed as unknown as RelayWireAlertMessage;
+    }
+
+    if (parsed.kind === 'dismiss') {
+      if (parsed.scope === 'all') {
+        return {
+          kind: 'dismiss',
+          senderId: parsed.senderId,
+          sentAtMs: typeof parsed.sentAtMs === 'number' ? parsed.sentAtMs : Date.now(),
+          scope: 'all',
+        };
+      }
+      if (parsed.scope === 'single' && typeof parsed.alertId === 'string' && parsed.alertId.length > 0) {
+        return {
+          kind: 'dismiss',
+          senderId: parsed.senderId,
+          sentAtMs: typeof parsed.sentAtMs === 'number' ? parsed.sentAtMs : Date.now(),
+          scope: 'single',
+          alertId: parsed.alertId,
+        };
+      }
+      return null;
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -450,12 +535,27 @@ export function createSupabaseRelayTransport(
 ): RelayTransport {
   let channel: ReturnType<SupabaseClient['channel']> | null = null;
   let selfId = '';
+  let latestSelfPeer: RelayPeer | null = null;
+  let subscribed = false;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let retryTrackId: ReturnType<typeof setTimeout> | null = null;
+  let visibilityHandler: (() => void) | null = null;
 
-  const clearConnectTimer = () => {
+  const clearTimers = () => {
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
       timeoutId = null;
+    }
+    if (retryTrackId !== null) {
+      clearTimeout(retryTrackId);
+      retryTrackId = null;
+    }
+  };
+
+  const unbindVisibility = () => {
+    if (visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandler);
+      visibilityHandler = null;
     }
   };
 
@@ -464,6 +564,9 @@ export function createSupabaseRelayTransport(
 
     async connect(channelName, selfPeer, handlers): Promise<RelayStatus> {
       selfId = selfPeer.id;
+      latestSelfPeer = { ...selfPeer };
+      subscribed = false;
+
       const ch = client.channel(channelName, {
         config: {
           broadcast: { self: false },
@@ -472,20 +575,21 @@ export function createSupabaseRelayTransport(
       });
       channel = ch;
 
-      ch.on('broadcast', { event: 'hoot_alert' }, (msg) => {
-        const packet = (msg as { payload?: EncryptedRelayPacket } | null | undefined)?.payload;
-        if (packet) {
-          handlers.onBroadcast(packet);
-        }
-      });
-
-      ch.on('presence', { event: 'sync' }, () => {
+      const syncPeers = () => {
+        if (channel !== ch) return;
         const rawState = ch.presenceState() as Record<string, Array<Partial<RelayPeer>>>;
-        const peers: RelayPeer[] = [];
+        const byId = new Map<string, RelayPeer>();
         for (const entries of Object.values(rawState)) {
+          if (!Array.isArray(entries)) continue;
           for (const entry of entries) {
             if (!entry || typeof entry.id !== 'string' || entry.id === selfId) continue;
-            peers.push({
+            const lastSeenMs =
+              typeof entry.lastSeenMs === 'number' && Number.isFinite(entry.lastSeenMs)
+                ? entry.lastSeenMs
+                : Date.now();
+            const existing = byId.get(entry.id);
+            if (existing && existing.lastSeenMs > lastSeenMs) continue;
+            byId.set(entry.id, {
               id: entry.id,
               name: typeof entry.name === 'string' ? entry.name : 'Paired Device',
               role:
@@ -493,20 +597,66 @@ export function createSupabaseRelayTransport(
                   ? entry.role
                   : 'both',
               listening: Boolean(entry.listening),
-              lastSeenMs:
-                typeof entry.lastSeenMs === 'number' && Number.isFinite(entry.lastSeenMs)
-                  ? entry.lastSeenMs
-                  : Date.now(),
+              lastSeenMs,
             });
           }
         }
-        handlers.onPeersChange(peers);
+        handlers.onPeersChange(Array.from(byId.values()));
+      };
+
+      const trackSelf = async (allowRetry = true): Promise<void> => {
+        if (channel !== ch || !subscribed || !latestSelfPeer) return;
+        const payload: RelayPeer = { ...latestSelfPeer, lastSeenMs: Date.now() };
+        try {
+          const res = await ch.track(payload);
+          syncPeers();
+          if (allowRetry && res && res !== 'ok') {
+            if (retryTrackId !== null) clearTimeout(retryTrackId);
+            retryTrackId = setTimeout(() => {
+              retryTrackId = null;
+              void trackSelf(false);
+            }, 800);
+          }
+        } catch {
+          if (allowRetry) {
+            if (retryTrackId !== null) clearTimeout(retryTrackId);
+            retryTrackId = setTimeout(() => {
+              retryTrackId = null;
+              void trackSelf(false);
+            }, 800);
+          }
+        }
+      };
+
+      ch.on('broadcast', { event: 'hoot_alert' }, (msg) => {
+        if (channel !== ch) return;
+        const packet = (msg as { payload?: EncryptedRelayPacket } | null | undefined)?.payload;
+        if (packet) {
+          handlers.onBroadcast(packet);
+        }
       });
+
+      ch.on('presence', { event: 'sync' }, syncPeers);
+      ch.on('presence', { event: 'join' }, syncPeers);
+      ch.on('presence', { event: 'leave' }, syncPeers);
+
+      if (typeof document !== 'undefined') {
+        unbindVisibility();
+        visibilityHandler = () => {
+          if (document.visibilityState === 'visible' && channel === ch && subscribed) {
+            void trackSelf(false);
+          }
+        };
+        document.addEventListener('visibilitychange', visibilityHandler);
+      }
 
       return new Promise<RelayStatus>((resolve) => {
         let settled = false;
         const finish = (status: RelayStatus, errorMessage: string | null = null) => {
-          clearConnectTimer();
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
           handlers.onStatusChange(status, errorMessage);
           if (!settled) {
             settled = true;
@@ -514,18 +664,22 @@ export function createSupabaseRelayTransport(
           }
         };
 
-        clearConnectTimer();
+        clearTimers();
         timeoutId = setTimeout(() => {
           finish('error', 'Connection timed out. Check your internet and try again.');
         }, connectTimeoutMs);
 
         ch.subscribe((status: string) => {
+          if (channel !== ch) return;
           if (status === 'SUBSCRIBED') {
-            void ch.track(selfPeer).catch(() => undefined);
+            subscribed = true;
             finish('connected', null);
+            void trackSelf(true);
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            subscribed = false;
             finish('error', 'Unable to connect to relay channel.');
           } else if (status === 'CLOSED') {
+            subscribed = false;
             finish('disconnected', null);
           }
         });
@@ -542,12 +696,15 @@ export function createSupabaseRelayTransport(
     },
 
     async updatePresence(selfPeer): Promise<void> {
-      if (!channel) return;
-      await channel.track(selfPeer);
+      latestSelfPeer = { ...selfPeer };
+      if (!channel || !subscribed) return;
+      await channel.track(latestSelfPeer);
     },
 
     async disconnect(): Promise<void> {
-      clearConnectTimer();
+      clearTimers();
+      unbindVisibility();
+      subscribed = false;
       if (!channel) return;
       const prev = channel;
       channel = null;
@@ -572,6 +729,7 @@ export class DeviceRelay {
   private readonly forceFallbackCrypto: boolean;
   private readonly stateListeners = new Set<(state: RelayState) => void>();
   private readonly alertListeners = new Set<(alert: AlertEvent) => void>();
+  private readonly dismissListeners = new Set<(event: RelayDismissEvent) => void>();
   private readonly seenAlertIds: string[] = [];
 
   private state: RelayState;
@@ -594,6 +752,7 @@ export class DeviceRelay {
       role: options.initialRole ?? DEFAULT_RELAY_STATE.role,
       deviceName: options.initialDeviceName?.trim() || DEFAULT_RELAY_STATE.deviceName,
       muteLocalWhileRelaying: Boolean(options.initialMuteLocalWhileRelaying),
+      autoPairEnabled: options.initialAutoPairEnabled ?? DEFAULT_RELAY_STATE.autoPairEnabled,
       peers: [],
     };
 
@@ -602,6 +761,9 @@ export class DeviceRelay {
     }
     if (options.onRemoteAlert) {
       this.alertListeners.add(options.onRemoteAlert);
+    }
+    if (options.onRemoteDismiss) {
+      this.dismissListeners.add(options.onRemoteDismiss);
     }
   }
 
@@ -630,6 +792,13 @@ export class DeviceRelay {
     };
   }
 
+  onRemoteDismiss(listener: (event: RelayDismissEvent) => void): () => void {
+    this.dismissListeners.add(listener);
+    return () => {
+      this.dismissListeners.delete(listener);
+    };
+  }
+
   setRole(role: DeviceRole): void {
     if (this.disposed || this.state.role === role) return;
     this.patch({ role });
@@ -655,29 +824,62 @@ export class DeviceRelay {
     this.patch({ muteLocalWhileRelaying: mute });
   }
 
+  async setAutoPairEnabled(enabled: boolean): Promise<void> {
+    if (this.disposed) return;
+    if (this.state.autoPairEnabled !== enabled) {
+      this.patch({ autoPairEnabled: enabled });
+    }
+    if (!enabled && this.state.mode === 'account') {
+      await this.disconnectTransport();
+      this.patch({
+        mode: 'off',
+        roomCode: null,
+        status: 'disconnected',
+        peers: [],
+        errorMessage: null,
+      });
+      return;
+    }
+    if (enabled && this.accountUserId && this.state.mode === 'off') {
+      await this.connectAccountChannel(this.accountUserId);
+    }
+  }
+
   async setAccountContext(userId: string | null): Promise<void> {
     if (this.disposed) return;
-    const prevUserId = this.accountUserId;
     this.accountUserId = userId;
-    if (this.state.mode === 'account' && prevUserId !== userId) {
-      if (userId) {
-        await this.connectChannel(`hoot-acct-${userId}`, `acct:${userId}`);
-      } else {
+
+    if (!userId) {
+      if (this.state.mode === 'account') {
         await this.disconnectTransport();
         this.patch({
           mode: 'off',
+          roomCode: null,
           status: 'disconnected',
           peers: [],
           errorMessage: null,
         });
       }
+      return;
+    }
+
+    if (this.state.autoPairEnabled && this.state.mode !== 'room') {
+      await this.connectAccountChannel(userId);
     }
   }
 
   async setMode(mode: RelayMode): Promise<void> {
     if (this.disposed) return;
     if (mode === 'off') {
-      await this.leaveRoom();
+      await this.disconnectTransport();
+      this.patch({
+        mode: 'off',
+        autoPairEnabled: false,
+        roomCode: null,
+        status: 'disconnected',
+        peers: [],
+        errorMessage: null,
+      });
       return;
     }
 
@@ -690,8 +892,8 @@ export class DeviceRelay {
         });
         return;
       }
-      this.patch({ mode: 'account', roomCode: null, errorMessage: null });
-      await this.connectChannel(`hoot-acct-${this.accountUserId}`, `acct:${this.accountUserId}`);
+      this.patch({ autoPairEnabled: true });
+      await this.connectAccountChannel(this.accountUserId);
       return;
     }
 
@@ -731,6 +933,10 @@ export class DeviceRelay {
 
   async leaveRoom(): Promise<void> {
     if (this.disposed) return;
+    if (this.state.mode === 'room' && this.accountUserId && this.state.autoPairEnabled) {
+      await this.connectAccountChannel(this.accountUserId);
+      return;
+    }
     await this.disconnectTransport();
     this.patch({
       mode: 'off',
@@ -739,6 +945,21 @@ export class DeviceRelay {
       peers: [],
       errorMessage: null,
     });
+  }
+
+  private async connectAccountChannel(userId: string): Promise<void> {
+    const channelName = `hoot-acct-${userId}`;
+    const alreadyActive =
+      this.state.mode === 'account' &&
+      this.activeChannelName === channelName &&
+      (this.state.status === 'connected' ||
+        this.state.status === 'connecting' ||
+        this.state.status === 'local_only');
+    if (alreadyActive) {
+      return;
+    }
+    this.patch({ mode: 'account', roomCode: null, errorMessage: null });
+    await this.connectChannel(channelName, `acct:${userId}`);
   }
 
   /**
@@ -788,12 +1009,53 @@ export class DeviceRelay {
     }
   }
 
+  /**
+   * Broadcasts an encrypted "Got it" / "Clear all" dismissal to paired devices
+   * regardless of role so both Listener and Receiver clear the matching alert.
+   */
+  async publishDismiss(alertId?: string): Promise<boolean> {
+    if (this.disposed) return false;
+    if (
+      !this.activeTransport ||
+      !this.activeSecret ||
+      (this.state.status !== 'connected' && this.state.status !== 'local_only')
+    ) {
+      return false;
+    }
+
+    const wireMessage: RelayWireDismissMessage = alertId
+      ? {
+          kind: 'dismiss',
+          senderId: this.selfPeerId,
+          sentAtMs: Date.now(),
+          scope: 'single',
+          alertId,
+        }
+      : {
+          kind: 'dismiss',
+          senderId: this.selfPeerId,
+          sentAtMs: Date.now(),
+          scope: 'all',
+        };
+
+    try {
+      const packet = await encryptRelayPayload(wireMessage, this.activeSecret, {
+        forceFallback: this.forceFallbackCrypto,
+      });
+      await this.activeTransport.send(packet);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     void this.disconnectTransport();
     this.stateListeners.clear();
     this.alertListeners.clear();
+    this.dismissListeners.clear();
   }
 
   private buildSelfPeer(): RelayPeer {
@@ -898,11 +1160,27 @@ export class DeviceRelay {
 
   private async handleIncomingPacket(packet: EncryptedRelayPacket): Promise<void> {
     if (this.disposed || !this.activeSecret) return;
-    if (this.state.role === 'listener') return;
 
     const decoded = await decryptRelayPayload(packet, this.activeSecret);
     if (!decoded || this.disposed) return;
     if (decoded.senderId === this.selfPeerId) return;
+
+    if (decoded.kind === 'dismiss') {
+      const dismissEvent: RelayDismissEvent =
+        decoded.scope === 'all'
+          ? { scope: 'all' }
+          : { scope: 'single', alertId: decoded.alertId };
+      for (const listener of this.dismissListeners) {
+        try {
+          listener(dismissEvent);
+        } catch {
+          // Isolate listener errors
+        }
+      }
+      return;
+    }
+
+    if (this.state.role === 'listener') return;
 
     const alertId = decoded.alert.id;
     if (this.seenAlertIds.includes(alertId)) return;

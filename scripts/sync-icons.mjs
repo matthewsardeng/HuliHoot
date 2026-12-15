@@ -69,6 +69,8 @@ const ICON_MAP = {
   home: 'home-2-bold-duotone',
   layers: 'layers-bold-duotone',
   checkCircle: 'check-circle-bold-duotone',
+  camera: 'camera-bold-duotone',
+  scanner: 'scanner-bold-duotone',
 };
 
 const solarData = JSON.parse(readFileSync(solarJsonPath, 'utf8'));

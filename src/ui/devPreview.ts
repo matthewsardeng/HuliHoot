@@ -16,19 +16,41 @@ function resolveEffectiveTheme(mode: ThemeMode | null): ThemeMode {
   return 'light';
 }
 
+export function syncDocumentChrome(root: HTMLElement = document.documentElement): void {
+  const standby = root.dataset.standby === 'true';
+  const attrTheme =
+    root.dataset.theme === 'dark' || root.dataset.theme === 'light'
+      ? (root.dataset.theme as ThemeMode)
+      : null;
+  const effectiveScheme: ThemeMode = standby ? 'dark' : resolveEffectiveTheme(attrTheme);
+  const themeColor = standby ? '#000000' : effectiveScheme === 'dark' ? '#111110' : '#F7F6F2';
+
+  root.style.colorScheme = effectiveScheme;
+  root.style.backgroundColor = themeColor;
+
+  if (typeof document !== 'undefined') {
+    const themeMeta =
+      document.getElementById('hoot-theme-color') ??
+      document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', themeColor);
+    }
+    const schemeMeta =
+      document.getElementById('hoot-color-scheme') ??
+      document.querySelector('meta[name="color-scheme"]');
+    if (schemeMeta) {
+      schemeMeta.setAttribute('content', effectiveScheme);
+    }
+  }
+}
+
 export function applyTheme(mode: ThemeMode | null, root: HTMLElement = document.documentElement): void {
   if (mode) {
     root.dataset.theme = mode;
   } else {
     delete root.dataset.theme;
   }
-  if (typeof document !== 'undefined') {
-    const meta = document.getElementById('hoot-theme-color');
-    if (meta) {
-      const effective = resolveEffectiveTheme(mode);
-      meta.setAttribute('content', effective === 'dark' ? '#111110' : '#F7F6F2');
-    }
-  }
+  syncDocumentChrome(root);
 }
 
 export function applyAccent(accent: AccentColorId, root: HTMLElement = document.documentElement): void {
@@ -41,4 +63,5 @@ export function applyStandby(active: boolean, root: HTMLElement = document.docum
   } else {
     delete root.dataset.standby;
   }
+  syncDocumentChrome(root);
 }

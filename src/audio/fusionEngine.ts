@@ -143,7 +143,13 @@ export const LOW_MID_KNOCK_MIN_DB = 4.0;
 export const KNOCK_MIN_CREST_DB = 7.5;
 export const KNOCK_EXTRA_SNR_DB = 4;
 export const CLAP_MIN_CREST_DB = 9.0;
-export const KNOCK_STRONG_SINGLE_MARGIN = 0.14;
+export const KNOCK_STRONG_SINGLE_MARGIN = 0.1;
+export const KNOCK_DOUBLE_PULSE_MIN_GAP_MS = 80;
+export const KNOCK_DOUBLE_PULSE_MAX_GAP_MS = 800;
+export const KNOCK_SHARP_SINGLE_MARGIN = 0.04;
+export const KNOCK_SHARP_SINGLE_EXTRA_SNR_DB = 10;
+export const KNOCK_SHARP_SINGLE_MIN_CREST_DB = 9.5;
+export const KNOCK_SHARP_SINGLE_LOW_MID_MIN_DB = 6.0;
 export const CROSS_TRIGGER_REFRACTORY_MS = 400;
 export const MAX_CUSTOM_FINGERPRINTS = 8;
 
@@ -308,7 +314,7 @@ export class HybridFusionEngine {
 
   /**
    * Feeds a fast DSP transient pulse timestamp (called from audio frames)
-   * so DSP double-knock impulses spaced 120–800ms apart can corroborate
+   * so DSP double-knock impulses spaced 80–800ms apart can corroborate
    * a YAMNet Knock classification. Never fires on its own without YAMNet Knock.
    */
   recordDspImpulse(dsp: DspFrameMetrics): boolean {
@@ -332,11 +338,11 @@ export class HybridFusionEngine {
     const prev = this.lastTransientImpulseMs;
     if (prev !== null) {
       const gap = dsp.timestampMs - prev;
-      if (gap >= 120 && gap <= 800) {
+      if (gap >= KNOCK_DOUBLE_PULSE_MIN_GAP_MS && gap <= KNOCK_DOUBLE_PULSE_MAX_GAP_MS) {
         this.lastTransientImpulseMs = null;
         return true;
       }
-      if (gap > 800) {
+      if (gap > KNOCK_DOUBLE_PULSE_MAX_GAP_MS) {
         this.lastTransientImpulseMs = dsp.timestampMs;
       }
     } else {
@@ -572,9 +578,16 @@ export class HybridFusionEngine {
           dspDoublePulseDetected !== undefined ? dspDoublePulseDetected : this.recordDspImpulse(dsp);
 
         const strongYamnetHit = score >= clampBuiltInThreshold(effectiveThreshold + KNOCK_STRONG_SINGLE_MARGIN);
+        const sharpSingleHit =
+          !suppression.active &&
+          score >= clampBuiltInThreshold(effectiveThreshold + KNOCK_SHARP_SINGLE_MARGIN) &&
+          dsp.rmsSnrDb >= minSnr + KNOCK_SHARP_SINGLE_EXTRA_SNR_DB &&
+          dsp.crestFactorDb >= KNOCK_SHARP_SINGLE_MIN_CREST_DB &&
+          dsp.lowMidDominanceDb >= KNOCK_SHARP_SINGLE_LOW_MID_MIN_DB &&
+          dsp.tonalityDb < 34;
         const corroboratedYamnetHit = score >= effectiveThreshold && pulseCorroborated;
         const confirmed =
-          !competingWinner && acousticSanity && (strongYamnetHit || corroboratedYamnetHit);
+          !competingWinner && acousticSanity && (strongYamnetHit || sharpSingleHit || corroboratedYamnetHit);
 
         let reason = 'Below threshold';
         if (competingWinner) {
@@ -588,7 +601,9 @@ export class HybridFusionEngine {
         } else if (confirmed) {
           reason = strongYamnetHit
             ? `${matchedLabel} (${Math.round(score * 100)}%)`
-            : `${matchedLabel} + double-pulse (${Math.round(score * 100)}%)`;
+            : sharpSingleHit
+              ? `${matchedLabel} + sharp impulse (${Math.round(score * 100)}%)`
+              : `${matchedLabel} + double-pulse (${Math.round(score * 100)}%)`;
         } else if (score >= effectiveThreshold && !pulseCorroborated) {
           reason = 'Awaiting double-pulse corroboration or stronger Knock';
         }

@@ -360,6 +360,9 @@ export function CategorySoundList({ snapshot, actions, onTeachSound }: CategoryS
                 actions.testAlertDelivery(first?.id);
               }
             }}
+            notificationPermission={snapshot.notificationPermission}
+            onRequestNotificationPermission={actions.requestNotificationPermission}
+            onTestSystemNotification={actions.sendTestSystemNotification}
           />
         ) : null}
       </Sheet>

@@ -55,7 +55,10 @@ function createInitialSnapshot(): HootSnapshot {
     presetId: 'quiet',
     outputMode: 'visual',
     standbyActive: false,
+    preventSleep: true,
     wakeLockActive: false,
+    notificationPermission:
+      typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
     enabledTriggers: createDefaultEnabledTriggers(),
     sensitivityOffsets: createDefaultSensitivityOffsets(),
     addedLibrarySounds: [],
@@ -140,16 +143,20 @@ export class MockHootAdapter implements HootController {
     arm: async () => {
       this.patch({ status: 'starting', micError: null });
       await this.delay(180);
-      this.patch({ status: 'listening' });
+      this.patch({ status: 'listening', wakeLockActive: this.snapshot.preventSleep });
       this.startAmbientMeter();
     },
 
     disarm: () => {
       this.stopTimers();
+      const paired =
+        this.snapshot.relay.status === 'connected' ||
+        this.snapshot.relay.status === 'local_only' ||
+        this.snapshot.relay.peers.length > 0;
       this.patch({
         status: 'idle',
         standbyActive: false,
-        wakeLockActive: false,
+        wakeLockActive: this.snapshot.preventSleep && paired,
         calibration: { ...this.snapshot.calibration, active: false, progress: 0 },
         teach: { ...this.snapshot.teach, active: false, progress: 0 },
         telemetry: { ...this.snapshot.telemetry, snrDb: 0, levelNormalized: 0.04 },
@@ -406,8 +413,37 @@ export class MockHootAdapter implements HootController {
       this.actions.triggerSimulatedAlert(triggerId ?? 'doorbell');
     },
 
+    requestNotificationPermission: async () => {
+      const next: NotificationPermission = 'granted';
+      this.patch({ notificationPermission: next });
+      return next;
+    },
+
+    sendTestSystemNotification: async () => {
+      this.patch({ notificationPermission: 'granted' });
+      return true;
+    },
+
+    setPreventSleep: (preventSleep: boolean) => {
+      const active =
+        preventSleep &&
+        (this.snapshot.standbyActive ||
+          this.snapshot.status === 'listening' ||
+          this.snapshot.relay.status === 'connected' ||
+          this.snapshot.relay.status === 'local_only' ||
+          this.snapshot.relay.peers.length > 0);
+      this.patch({ preventSleep, wakeLockActive: active });
+    },
+
     setStandbyActive: async (standbyActive: boolean) => {
-      this.patch({ standbyActive, wakeLockActive: standbyActive });
+      const active =
+        this.snapshot.preventSleep &&
+        (standbyActive ||
+          this.snapshot.status === 'listening' ||
+          this.snapshot.relay.status === 'connected' ||
+          this.snapshot.relay.status === 'local_only' ||
+          this.snapshot.relay.peers.length > 0);
+      this.patch({ standbyActive, wakeLockActive: active });
     },
 
     dismissAlert: (alertId: string) => {
@@ -520,12 +556,20 @@ export class MockHootAdapter implements HootController {
     selectProfile: (profileId: string) => {
       const profile = this.snapshot.profiles.find((p) => p.id === profileId);
       if (!profile) return;
+      const preserveOsNotif = profile.builtIn
+        ? {
+            osNotification: this.snapshot.delivery.osNotification,
+            osNotificationSound: this.snapshot.delivery.osNotificationSound,
+            osNotificationStack: this.snapshot.delivery.osNotificationStack,
+          }
+        : {};
+      const nextDelivery = { ...profile.delivery, ...preserveOsNotif };
       this.patch({
         activeProfileId: profile.id,
         presetId: profile.presetId,
         enabledTriggers: { ...profile.enabledTriggers },
-        delivery: { ...profile.delivery },
-        outputMode: profile.delivery.chimeEnabled ? 'chime' : 'visual',
+        delivery: nextDelivery,
+        outputMode: nextDelivery.chimeEnabled ? 'chime' : 'visual',
         deliveryOverrides: profile.deliveryOverrides
           ? {
               categories: { ...profile.deliveryOverrides.categories },
@@ -635,6 +679,7 @@ export class MockHootAdapter implements HootController {
         relay: {
           ...this.snapshot.relay,
           mode,
+          autoPairEnabled: mode === 'account' ? true : mode === 'off' ? false : this.snapshot.relay.autoPairEnabled,
           status: mode === 'off' ? 'disconnected' : 'local_only',
           errorMessage: null,
         },
@@ -651,6 +696,7 @@ export class MockHootAdapter implements HootController {
           status: 'connected',
           errorMessage: null,
         },
+        wakeLockActive: this.snapshot.preventSleep,
       });
       return roomCode;
     },
@@ -665,16 +711,21 @@ export class MockHootAdapter implements HootController {
           status: normalized ? 'connected' : 'error',
           errorMessage: normalized ? null : 'Enter a valid room code.',
         },
+        wakeLockActive: this.snapshot.preventSleep && Boolean(normalized),
       });
     },
 
     leaveRelayRoom: () => {
+      const returnToAccount =
+        this.snapshot.relay.mode === 'room' &&
+        this.snapshot.account.status === 'authenticated' &&
+        this.snapshot.relay.autoPairEnabled;
       this.patch({
         relay: {
           ...this.snapshot.relay,
-          mode: 'off',
+          mode: returnToAccount ? 'account' : 'off',
           roomCode: null,
-          status: 'disconnected',
+          status: returnToAccount ? 'connected' : 'disconnected',
           peers: [],
           errorMessage: null,
         },
@@ -711,6 +762,16 @@ export class MockHootAdapter implements HootController {
           syncStatus: nextConsent ? 'synced' : 'idle',
           lastSyncedAtMs: nextConsent ? Date.now() : this.snapshot.account.lastSyncedAtMs,
         },
+        relay:
+          this.snapshot.relay.mode === 'room'
+            ? { ...this.snapshot.relay, autoPairEnabled: true }
+            : {
+                ...this.snapshot.relay,
+                mode: 'account',
+                autoPairEnabled: true,
+                status: 'connected',
+                errorMessage: null,
+              },
       });
     },
 
@@ -729,6 +790,17 @@ export class MockHootAdapter implements HootController {
           errorMessage: null,
           noticeMessage: null,
         },
+        relay:
+          this.snapshot.relay.mode === 'account'
+            ? {
+                ...this.snapshot.relay,
+                mode: 'off',
+                autoPairEnabled: true,
+                status: 'disconnected',
+                peers: [],
+                errorMessage: null,
+              }
+            : { ...this.snapshot.relay, autoPairEnabled: true },
       });
     },
 

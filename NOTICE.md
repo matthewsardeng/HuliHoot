@@ -15,5 +15,6 @@ HuliHoot runs 100% locally in the browser by default in offline Guest Mode with 
 - **Solar Icons (`@iconify-json/solar`)** — Creative Commons Attribution 4.0 International (CC BY 4.0); curated offline SVG subset compiled into `src/ui/icons/iconRegistry.ts`
 - **Lucide Icons (`lucide-react`)** — ISC License
 - **QRCode (`qrcode`)** — MIT License
+- **jsQR (`jsqr`)** — Apache License 2.0
 - **Supabase JS (`@supabase/supabase-js`)** — MIT License
 - **Vitest** — MIT License
