@@ -69,6 +69,7 @@ export interface StoredRelayPreferences {
   deviceName: string;
   role: DeviceRole;
   muteLocalWhileRelaying: boolean;
+  autoPairEnabled: boolean;
 }
 
 export interface StoredLocalPreferences {
@@ -87,6 +88,7 @@ export interface StoredLocalPreferences {
   addedLibrarySounds: string[];
   accentColor: AccentColorId;
   showLiveHearingPill: boolean;
+  preventSleep: boolean;
   historyLimit: HistoryLimit;
   relayPreferences: StoredRelayPreferences;
   updatedAtMs: number;
@@ -108,6 +110,7 @@ export interface LocalPreferencesPatch {
   addedLibrarySounds?: string[];
   accentColor?: AccentColorId;
   showLiveHearingPill?: boolean;
+  preventSleep?: boolean;
   historyLimit?: HistoryLimit;
   relayPreferences?: Partial<StoredRelayPreferences>;
 }
@@ -151,6 +154,7 @@ interface SerializedPreferences {
   addedLibrarySounds: string[];
   accentColor: AccentColorId;
   showLiveHearingPill: boolean;
+  preventSleep?: boolean;
   historyLimit: HistoryLimit;
   relayPreferences: StoredRelayPreferences;
   updatedAtMs: number;
@@ -309,6 +313,7 @@ function sanitizeRelayPreferences(raw: unknown): StoredRelayPreferences {
     deviceName: DEFAULT_RELAY_STATE.deviceName,
     role: DEFAULT_RELAY_STATE.role,
     muteLocalWhileRelaying: DEFAULT_RELAY_STATE.muteLocalWhileRelaying,
+    autoPairEnabled: DEFAULT_RELAY_STATE.autoPairEnabled,
   };
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<StoredRelayPreferences>;
@@ -322,6 +327,8 @@ function sanitizeRelayPreferences(raw: unknown): StoredRelayPreferences {
       typeof obj.muteLocalWhileRelaying === 'boolean'
         ? obj.muteLocalWhileRelaying
         : base.muteLocalWhileRelaying,
+    autoPairEnabled:
+      typeof obj.autoPairEnabled === 'boolean' ? obj.autoPairEnabled : base.autoPairEnabled,
   };
 }
 
@@ -372,11 +379,13 @@ export function createDefaultLocalPreferences(): StoredLocalPreferences {
     addedLibrarySounds: [],
     accentColor: 'amber',
     showLiveHearingPill: false,
+    preventSleep: true,
     historyLimit: 200,
     relayPreferences: {
       deviceName: DEFAULT_RELAY_STATE.deviceName,
       role: DEFAULT_RELAY_STATE.role,
       muteLocalWhileRelaying: DEFAULT_RELAY_STATE.muteLocalWhileRelaying,
+      autoPairEnabled: DEFAULT_RELAY_STATE.autoPairEnabled,
     },
     updatedAtMs: 0,
   };
@@ -502,6 +511,7 @@ function serializePreferences(prefs: StoredLocalPreferences): SerializedPreferen
     addedLibrarySounds: Array.from(new Set(prefs.addedLibrarySounds)),
     accentColor: isAccentColorId(prefs.accentColor) ? prefs.accentColor : 'amber',
     showLiveHearingPill: Boolean(prefs.showLiveHearingPill),
+    preventSleep: typeof prefs.preventSleep === 'boolean' ? prefs.preventSleep : true,
     historyLimit: isHistoryLimit(prefs.historyLimit) ? prefs.historyLimit : 200,
     relayPreferences: sanitizeRelayPreferences(prefs.relayPreferences),
     updatedAtMs: prefs.updatedAtMs,
@@ -581,6 +591,8 @@ function deserializePreferences(raw: unknown): StoredLocalPreferences {
       typeof obj.showLiveHearingPill === 'boolean'
         ? obj.showLiveHearingPill
         : defaults.showLiveHearingPill,
+    preventSleep:
+      typeof obj.preventSleep === 'boolean' ? obj.preventSleep : defaults.preventSleep,
     historyLimit: isHistoryLimit(obj.historyLimit) ? obj.historyLimit : defaults.historyLimit,
     relayPreferences: sanitizeRelayPreferences(obj.relayPreferences),
     updatedAtMs:
@@ -621,6 +633,7 @@ function clonePreferences(prefs: StoredLocalPreferences): StoredLocalPreferences
     addedLibrarySounds: [...prefs.addedLibrarySounds],
     accentColor: prefs.accentColor,
     showLiveHearingPill: prefs.showLiveHearingPill,
+    preventSleep: prefs.preventSleep,
     historyLimit: prefs.historyLimit,
     relayPreferences: { ...prefs.relayPreferences },
     updatedAtMs: prefs.updatedAtMs,
@@ -958,6 +971,10 @@ export class HootDb {
           typeof partial.showLiveHearingPill === 'boolean'
             ? partial.showLiveHearingPill
             : current.showLiveHearingPill,
+        preventSleep:
+          typeof partial.preventSleep === 'boolean'
+            ? partial.preventSleep
+            : current.preventSleep,
         historyLimit:
           partial.historyLimit && isHistoryLimit(partial.historyLimit)
             ? partial.historyLimit

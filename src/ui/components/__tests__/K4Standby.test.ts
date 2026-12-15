@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MockHootAdapter, type AlertEvent, type HootSnapshot } from '../../../contracts';
 import { AlertEdgeGlow } from '../AlertEdgeGlow';
+import { applyStandby, applyTheme } from '../../devPreview';
 import { InstallPrompt } from '../InstallPrompt';
 import { OledStandby } from '../OledStandby';
 
@@ -47,6 +48,16 @@ describe('OledStandby', () => {
     expect(html).toContain('Not listening');
     expect(html).toContain('Start listening');
     expect(html).toContain('Screen may turn off. Keep the phone plugged in.');
+
+    const sleepOffHtml = standby({
+      standbyActive: true,
+      status: 'listening',
+      preventSleep: false,
+      wakeLockActive: false,
+      activeAlerts: [],
+      activeAlert: null,
+    });
+    expect(sleepOffHtml).toContain('Prevent sleep is off. Screen may turn off.');
   });
 
   it('switches to a large alert display with a dismiss control', () => {
@@ -82,5 +93,60 @@ describe('AlertEdgeGlow', () => {
 describe('InstallPrompt', () => {
   it('stays hidden until the browser offers install', () => {
     expect(renderToStaticMarkup(createElement(InstallPrompt))).toBe('');
+  });
+});
+
+describe('Document chrome theme & standby sync', () => {
+  it('syncs data-theme, color-scheme, theme-color, and html background across Light, Dark, and Standby', () => {
+    const themeMeta = { attrs: new Map<string, string>(), setAttribute(k: string, v: string) { this.attrs.set(k, v); } };
+    const schemeMeta = { attrs: new Map<string, string>(), setAttribute(k: string, v: string) { this.attrs.set(k, v); } };
+    const fakeRoot = {
+      dataset: {} as Record<string, string | undefined>,
+      style: { colorScheme: '', backgroundColor: '' },
+    } as unknown as HTMLElement;
+
+    const origDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        getElementById: (id: string) =>
+          id === 'hoot-theme-color' ? themeMeta : id === 'hoot-color-scheme' ? schemeMeta : null,
+        querySelector: () => null,
+      },
+    });
+    try {
+      applyTheme('dark', fakeRoot);
+      expect(fakeRoot.dataset.theme).toBe('dark');
+      expect(fakeRoot.style.colorScheme).toBe('dark');
+      expect(fakeRoot.style.backgroundColor).toBe('#111110');
+      expect(themeMeta.attrs.get('content')).toBe('#111110');
+      expect(schemeMeta.attrs.get('content')).toBe('dark');
+
+      applyTheme('light', fakeRoot);
+      expect(fakeRoot.dataset.theme).toBe('light');
+      expect(fakeRoot.style.colorScheme).toBe('light');
+      expect(fakeRoot.style.backgroundColor).toBe('#F7F6F2');
+      expect(themeMeta.attrs.get('content')).toBe('#F7F6F2');
+      expect(schemeMeta.attrs.get('content')).toBe('light');
+
+      // Entering Desk Standby forces true OLED black #000000 + dark color-scheme
+      applyStandby(true, fakeRoot);
+      expect(fakeRoot.style.colorScheme).toBe('dark');
+      expect(fakeRoot.style.backgroundColor).toBe('#000000');
+      expect(themeMeta.attrs.get('content')).toBe('#000000');
+      expect(schemeMeta.attrs.get('content')).toBe('dark');
+
+      // Exiting Desk Standby restores active light theme
+      applyStandby(false, fakeRoot);
+      expect(fakeRoot.style.colorScheme).toBe('light');
+      expect(fakeRoot.style.backgroundColor).toBe('#F7F6F2');
+      expect(themeMeta.attrs.get('content')).toBe('#F7F6F2');
+      expect(schemeMeta.attrs.get('content')).toBe('light');
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: origDoc,
+      });
+    }
   });
 });

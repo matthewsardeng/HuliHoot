@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AlertEvent } from '../../audio/types';
 import type { RelayPeer, RelayStatus } from '../../contracts/hootContract';
 import {
+  createSupabaseRelayTransport,
   decryptRelayPayload,
   DeviceRelay,
   encryptRelayPayload,
+  extractPairCodeFromQrPayload,
   generateRelayRoomCode,
   normalizeRoomCode,
   type EncryptedRelayPacket,
+  type RelayDismissEvent,
   type RelayTransport,
   type RelayTransportHandlers,
   type RelayWireAlertMessage,
@@ -102,11 +105,19 @@ class InMemoryRelayBus {
 }
 
 describe('DeviceRelay E2E crypto & room codes', () => {
-  it('generates and normalizes 6-character uppercase room codes', () => {
+  it('generates and normalizes 6-character uppercase room codes and parses QR payloads', () => {
     const code = generateRelayRoomCode();
     expect(code).toMatch(/^[A-Z0-9]{6}$/);
     expect(normalizeRoomCode(' k7m-4qp ')).toBe('K7M4QP');
     expect(normalizeRoomCode('abc')).toBeNull();
+
+    expect(extractPairCodeFromQrPayload('https://hulihoot.vercel.app/?pair=K7M4QP')).toBe('K7M4QP');
+    expect(extractPairCodeFromQrPayload('http://localhost:5173/?foo=1&pair=h9p-2qx')).toBe('H9P2QX');
+    expect(extractPairCodeFromQrPayload('?pair=ABC123')).toBe('ABC123');
+    expect(extractPairCodeFromQrPayload('abc123')).toBe('ABC123');
+    expect(extractPairCodeFromQrPayload('https://example.com/unrelated')).toBeNull();
+    expect(extractPairCodeFromQrPayload('https://hulihoot.vercel.app/?pair=short')).toBeNull();
+    expect(extractPairCodeFromQrPayload('')).toBeNull();
   });
 
   it('round-trips AES-GCM-256 encrypted payloads and rejects wrong room codes', async () => {
@@ -277,6 +288,144 @@ describe('DeviceRelay routing & presence', () => {
     expect(relay.getState().status).toBe('connected');
 
     relay.dispose();
+  });
+
+  it('auto-pairs on sign-in, returns to account auto-pair when leaving a Quick Room, and syncs Got it / Clear all across roles', async () => {
+    const bus = new InMemoryRelayBus();
+    const phoneDismisses: RelayDismissEvent[] = [];
+    const pcDismisses: RelayDismissEvent[] = [];
+
+    const phone = new DeviceRelay({
+      deviceId: 'phone-auto',
+      initialRole: 'listener',
+      initialDeviceName: 'Bedroom Phone',
+      transportFactory: bus.createTransportFactory(),
+      onRemoteDismiss: (evt) => phoneDismisses.push(evt),
+    });
+
+    const pc = new DeviceRelay({
+      deviceId: 'pc-auto',
+      initialRole: 'receiver',
+      initialDeviceName: 'Desk PC',
+      transportFactory: bus.createTransportFactory(),
+      onRemoteDismiss: (evt) => pcDismisses.push(evt),
+    });
+
+    // Both devices sign into the same account -> auto-pair connects automatically
+    await phone.setAccountContext('user-shared-99');
+    await pc.setAccountContext('user-shared-99');
+
+    expect(phone.getState().mode).toBe('account');
+    expect(pc.getState().mode).toBe('account');
+    expect(phone.getState().peers).toHaveLength(1);
+    expect(phone.getState().peers[0].name).toBe('Desk PC');
+    expect(pc.getState().peers).toHaveLength(1);
+    expect(pc.getState().peers[0].name).toBe('Bedroom Phone');
+
+    // Receiver taps "Got it" -> Listener receives single dismiss even though role === 'listener'
+    expect(await pc.publishDismiss('evt-door-1')).toBe(true);
+    await vi.waitFor(() => expect(phoneDismisses).toHaveLength(1), { timeout: 2000 });
+    expect(phoneDismisses[0]).toEqual({ scope: 'single', alertId: 'evt-door-1' });
+    expect(pcDismisses).toHaveLength(0);
+
+    // Listener taps "Clear all" -> Receiver receives 'all' dismiss
+    expect(await phone.publishDismiss()).toBe(true);
+    await vi.waitFor(() => expect(pcDismisses).toHaveLength(1), { timeout: 2000 });
+    expect(pcDismisses[0]).toEqual({ scope: 'all' });
+
+    // Join a temporary Quick Room -> leaving it returns to Account Auto-Pair
+    await pc.joinRoom('ROOM42');
+    expect(pc.getState().mode).toBe('room');
+    expect(pc.getState().roomCode).toBe('ROOM42');
+    expect(phone.getState().peers).toHaveLength(0);
+
+    await pc.leaveRoom();
+    expect(pc.getState().mode).toBe('account');
+    expect(pc.getState().roomCode).toBeNull();
+    expect(phone.getState().peers).toHaveLength(1);
+    expect(pc.getState().peers).toHaveLength(1);
+
+    phone.dispose();
+    pc.dispose();
+  });
+
+  it('deduplicates Supabase presence peers across sync/join/leave and tracks latest peer state on SUBSCRIBED', async () => {
+    const presenceHandlers: Record<string, Array<() => void>> = {};
+    let subscribeCb: ((status: string) => void) | null = null;
+    const trackedPayloads: RelayPeer[] = [];
+    let presenceStateObj: Record<string, Array<Partial<RelayPeer>>> = {};
+
+    const fakeChannel = {
+      on: vi.fn((type: string, filter: { event: string }, cb: () => void) => {
+        if (type === 'presence') {
+          presenceHandlers[filter.event] = presenceHandlers[filter.event] ?? [];
+          presenceHandlers[filter.event].push(cb);
+        }
+        return fakeChannel;
+      }),
+      subscribe: vi.fn((cb: (status: string) => void) => {
+        subscribeCb = cb;
+        return fakeChannel;
+      }),
+      track: vi.fn(async (payload: RelayPeer) => {
+        trackedPayloads.push({ ...payload });
+        return 'ok';
+      }),
+      untrack: vi.fn(async () => 'ok'),
+      presenceState: vi.fn(() => presenceStateObj),
+      send: vi.fn(async () => 'ok'),
+    };
+    const fakeClient = {
+      channel: vi.fn(() => fakeChannel),
+      removeChannel: vi.fn(async () => 'ok'),
+    };
+
+    const transport = createSupabaseRelayTransport(fakeClient as never);
+    const seenPeers: RelayPeer[][] = [];
+    const connectPromise = transport.connect(
+      'hoot-acct-u1',
+      { id: 'self-1', name: 'Phone', role: 'both', listening: false, lastSeenMs: 100 },
+      {
+        onBroadcast: () => {},
+        onPeersChange: (peers) => seenPeers.push(peers),
+        onStatusChange: () => {},
+      },
+    );
+
+    // Update peer name BEFORE SUBSCRIBED resolves
+    await transport.updatePresence({
+      id: 'self-1',
+      name: 'Living Room Phone',
+      role: 'listener',
+      listening: true,
+      lastSeenMs: 200,
+    });
+
+    presenceStateObj = {
+      'self-1': [{ id: 'self-1', name: 'Living Room Phone', role: 'listener', listening: true, lastSeenMs: 200 }],
+      'peer-2': [
+        { id: 'peer-2', name: 'Old Name', role: 'receiver', listening: false, lastSeenMs: 100 },
+        { id: 'peer-2', name: 'Gaming PC', role: 'receiver', listening: false, lastSeenMs: 300 },
+      ],
+    };
+
+    subscribeCb!('SUBSCRIBED');
+    expect(await connectPromise).toBe('connected');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(trackedPayloads.length).toBeGreaterThanOrEqual(1);
+    expect(trackedPayloads[0].name).toBe('Living Room Phone');
+    expect(trackedPayloads[0].listening).toBe(true);
+
+    // Duplicate entries for peer-2 should be deduplicated to the newest entry
+    presenceHandlers.join?.forEach((fn) => fn());
+    const latestPeers = seenPeers[seenPeers.length - 1];
+    expect(latestPeers).toHaveLength(1);
+    expect(latestPeers[0].id).toBe('peer-2');
+    expect(latestPeers[0].name).toBe('Gaming PC');
+
+    await transport.disconnect();
   });
 
   it('normalizes blank device name to This Device and preserves multi-word names', () => {

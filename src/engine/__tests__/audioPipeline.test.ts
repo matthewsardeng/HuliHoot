@@ -120,8 +120,9 @@ describe('AudioEngineCore automatic room warmup', () => {
       pushAndMaybeClassify: (_samples: Float32Array, _sr: number, timestampMs: number): YamnetFrame | null => {
         if (timestampMs !== 10_300 && timestampMs !== 10_600) return null;
         hop += 1;
-        // Hop 1 (early): Knock still building (0.40); Hop 2 (300ms later, still within 975ms): Knock peaks (0.60)
-        const knockScore = hop === 1 ? 0.4 : 0.6;
+        // Hop 1 (early): Knock still building (0.40 < 0.48); Hop 2 (300ms later, still within 975ms): Knock reaches 0.49
+        // (passes corroborated >= 0.48, but stays below sharpSingle 0.52 and strongSingle 0.58)
+        const knockScore = hop === 1 ? 0.4 : 0.49;
         return {
           timestampMs,
           latencyMs: 2,
@@ -153,11 +154,63 @@ describe('AudioEngineCore automatic room warmup', () => {
     // Two sharp low-mid impulses spaced 200ms apart trigger double-pulse at t=10_200
     core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_000);
     core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_200);
-    // Hop 1 at 10_300 (Knock=0.40 < 0.55) does NOT trigger, and must NOT wipe double-pulse
+    // Hop 1 at 10_300 (Knock=0.40 < 0.48) does NOT trigger, and must NOT wipe double-pulse
     core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_300);
     expect(alerts).toEqual([]);
-    // Hop 2 at 10_600 (400ms after double-pulse, within 975ms window) with Knock=0.60 corroborates & fires!
+    // Hop 2 at 10_600 (400ms after double-pulse, within 975ms window) with Knock=0.49 corroborates & fires!
     core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_600);
+    expect(alerts).toEqual(['knock']);
+  });
+
+  it('corroborates a fast double-knock spaced 90ms apart', () => {
+    const alerts: string[] = [];
+    const knockPulseChunk = (): Float32Array => {
+      const out = new Float32Array(DSP_FFT_SIZE);
+      for (let i = 0; i < 64; i += 1) {
+        const dt = i / SAMPLE_RATE;
+        out[i] = 0.7 * Math.sin(2 * Math.PI * 240 * dt) * Math.exp(-dt * 120);
+      }
+      return out;
+    };
+
+    const yamnet: YamnetLike = {
+      isReady: () => true,
+      init: async () => ({ loadTimeMs: 1, wasmRoot: '/models', modelPath: '/models/yamnet.tflite' }),
+      resetRingBuffer: () => {},
+      pushAndMaybeClassify: (_samples: Float32Array, _sr: number, timestampMs: number): YamnetFrame | null => {
+        if (timestampMs !== 10_300) return null;
+        return {
+          timestampMs,
+          latencyMs: 2,
+          topCategories: [{ categoryName: 'Knock', score: 0.49 }],
+          scoresByLabel: { Knock: 0.49 },
+        };
+      },
+      classifyChunks: () => [],
+      dispose: () => {},
+    } as unknown as YamnetLike;
+
+    const core = new AudioEngineCore(
+      {
+        onTelemetry: (p) => {
+          if (p.decision?.alert) alerts.push(p.decision.alert.triggerId);
+        },
+        onCalibrationProgress: () => {},
+        onCalibrationComplete: () => {},
+        onTeachProgress: () => {},
+        onTeachComplete: () => {},
+      },
+      {
+        yamnet,
+        initialConfig: { enabledTriggers: { knock: true } },
+        initialBaseline: { ...createDefaultBaseline(-75), calibratedAtMs: 1_700_000_000_000 },
+      },
+    );
+
+    // Two quick sharp low-mid impulses spaced 90ms apart trigger fast double-pulse
+    core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_000);
+    core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_090);
+    core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_300);
     expect(alerts).toEqual(['knock']);
   });
 });

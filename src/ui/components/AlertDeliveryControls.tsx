@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import type { AlertDeliveryConfig, VisualFlashMode } from '../../contracts';
 import { AUTO_DISMISS_OPTIONS, CHIME_STYLES, VIBRATE_PATTERNS } from '../copy';
 import { HootIcon } from '../icons/HootIcon';
@@ -9,6 +9,9 @@ interface AlertDeliveryControlsProps {
   onTest?: () => void;
   hasOverride?: boolean;
   onResetOverride?: () => void;
+  notificationPermission?: NotificationPermission | 'unsupported';
+  onRequestNotificationPermission?: () => Promise<NotificationPermission | 'unsupported'>;
+  onTestSystemNotification?: () => Promise<boolean>;
 }
 
 const FLASH_MODES: readonly { value: VisualFlashMode; label: string }[] = [
@@ -23,8 +26,12 @@ export function AlertDeliveryControls({
   onTest,
   hasOverride,
   onResetOverride,
+  notificationPermission,
+  onRequestNotificationPermission,
+  onTestSystemNotification,
 }: AlertDeliveryControlsProps) {
   const baseId = useId();
+  const [notifTestState, setNotifTestState] = useState<'idle' | 'sent' | 'blocked'>('idle');
   const screenId = `${baseId}-screen`;
   const chimeId = `${baseId}-chime`;
   const volumeId = `${baseId}-volume`;
@@ -215,7 +222,9 @@ export function AlertDeliveryControls({
             <label htmlFor={osNotifId} className="hoot-row-title block cursor-pointer">
               System notifications
             </label>
-            <div className="hoot-row-detail">Notify even when HuliHoot is in another tab</div>
+            <div className="hoot-row-detail">
+              Pop-up banners on mobile and desktop, even while HuliHoot is open
+            </div>
           </div>
           <label className="hoot-switch-hit" htmlFor={osNotifId}>
             <input
@@ -251,6 +260,62 @@ export function AlertDeliveryControls({
                 style={{ accentColor: 'var(--hoot-accent)', width: 18, height: 18 }}
               />
             </label>
+
+            {notificationPermission === 'default' && onRequestNotificationPermission ? (
+              <div className="hoot-callout hoot-callout-notice flex flex-wrap items-center justify-between gap-2">
+                <span className="hoot-small">
+                  Allow notification permission so pop-up banners can appear.
+                </span>
+                <button
+                  type="button"
+                  className="hoot-btn hoot-btn-primary hoot-btn-compact"
+                  onClick={() => {
+                    setNotifTestState('idle');
+                    void onRequestNotificationPermission();
+                  }}
+                >
+                  Allow notifications
+                </button>
+              </div>
+            ) : null}
+
+            {notificationPermission === 'denied' ? (
+              <div className="hoot-callout hoot-callout-danger" role="status">
+                <p className="hoot-small m-0">
+                  Notifications are blocked in your browser settings. Allow notifications for this site to see pop-up banners.
+                </p>
+              </div>
+            ) : null}
+
+            {notificationPermission === 'unsupported' ? (
+              <p className="hoot-muted hoot-xs m-0">
+                This browser does not support system pop-up notifications.
+              </p>
+            ) : null}
+
+            {notificationPermission === 'granted' && onTestSystemNotification ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="hoot-muted hoot-xs" aria-live="polite">
+                  {notifTestState === 'sent'
+                    ? 'Test pop-up sent to your device.'
+                    : notifTestState === 'blocked'
+                      ? 'Could not show a system pop-up. Check OS focus or Do Not Disturb settings.'
+                      : 'Pop-ups stay visible until you tap Got it or Snooze.'}
+                </span>
+                <button
+                  type="button"
+                  className="hoot-btn hoot-btn-compact"
+                  onClick={() => {
+                    void onTestSystemNotification().then((ok) => {
+                      setNotifTestState(ok ? 'sent' : 'blocked');
+                    });
+                  }}
+                >
+                  <HootIcon name="bell" size={15} style={{ color: 'var(--hoot-accent)' }} />
+                  Test system notification
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

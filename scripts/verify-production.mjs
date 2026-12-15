@@ -553,6 +553,7 @@ try {
   await sleep(180);
   const afterClick1Theme = await cdp.evalJson(`document.documentElement.getAttribute('data-theme')`);
   const afterClick1Color = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
+  const afterClick1Scheme = await cdp.evalJson(`document.querySelector('meta#hoot-color-scheme')?.getAttribute('content') || ''`);
   screenshots.push(await capturePng(cdp, 'desktop-1280-dark.png'));
 
   // Click 2 -> back to light (NEVER high-contrast!)
@@ -560,13 +561,16 @@ try {
   await sleep(180);
   const afterClick2Theme = await cdp.evalJson(`document.documentElement.getAttribute('data-theme')`);
   const afterClick2Color = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
+  const afterClick2Scheme = await cdp.evalJson(`document.querySelector('meta#hoot-color-scheme')?.getAttribute('content') || ''`);
 
   const themeCycleOk =
     initialThemeAttr !== 'high-contrast' &&
     afterClick1Theme === 'dark' &&
     afterClick1Color === '#111110' &&
+    afterClick1Scheme === 'dark' &&
     afterClick2Theme === 'light' &&
     afterClick2Color === '#F7F6F2' &&
+    afterClick2Scheme === 'light' &&
     initialThemeColor === '#F7F6F2';
 
   // Switch back to dark for nice contrast during checks or stay light
@@ -879,6 +883,11 @@ try {
     return { ok: muteHidden && heroAdapted && muteRestoredDynamic, muteHidden, heroAdapted, muteRestoredDynamic };
   })()`);
 
+  const hasScanQrButton = await cdp.evalJson(`(() => {
+    const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] button'));
+    return buttons.some((b) => (b.textContent || '').includes('Scan QR'));
+  })()`);
+
   await cdp.evalJson(`(() => {
     const buttons = Array.from(document.querySelectorAll('.hoot-sheet[role="dialog"] button'));
     const btn = buttons.find((b) => b.textContent?.includes('Create code'));
@@ -963,10 +972,15 @@ try {
     legalTabsAudit.length === 3 &&
     legalTabsAudit.every((t) => t.found && t.hasContent && t.overflow <= 0);
 
+  const vercelJsonText = readFileSync(join(projectRoot, 'vercel.json'), 'utf8');
+  const cameraPolicyOk = vercelJsonText.includes('camera=(self)');
+
   const check4Ok =
     noHearingTextOnMain &&
     deviceNameEditOk.ok &&
     receiverRoleOk.ok &&
+    hasScanQrButton &&
+    cameraPolicyOk &&
     pairAudit.codeValid &&
     pairAudit.hasQrSvg &&
     pairOverflow <= 0 &&
@@ -977,9 +991,9 @@ try {
     manifestOk;
   recordCheck(
     4,
-    'Pair Device Sheet + Legal Sheet + PWA badge-96.png alpha + manifest',
+    'Pair Device Sheet + QR Scan + Legal Sheet + PWA badge-96.png alpha + manifest',
     check4Ok,
-    `noHearing=${noHearingTextOnMain}, nameEdit=${deviceNameEditOk.ok}, receiverRole=${receiverRoleOk.ok}, pairCode=${pairAudit.code}, qr=${pairAudit.hasQrSvg}, pairOverflow=${pairOverflow}px, legalOk=${legalAllOk}, badgeExists=${badgeDistExists}, badgeAlpha=${badgeAlpha.alpha}, manifestStandaloneShortcuts=${manifestOk}`,
+    `noHearing=${noHearingTextOnMain}, nameEdit=${deviceNameEditOk.ok}, receiverRole=${receiverRoleOk.ok}, scanQr=${hasScanQrButton}, cameraPolicy=${cameraPolicyOk}, pairCode=${pairAudit.code}, qr=${pairAudit.hasQrSvg}, pairOverflow=${pairOverflow}px, legalOk=${legalAllOk}, badgeExists=${badgeDistExists}, badgeAlpha=${badgeAlpha.alpha}, manifestStandaloneShortcuts=${manifestOk}`,
   );
 
   // =========================================================================
@@ -1096,6 +1110,8 @@ try {
   );
   await sleep(150);
   const standbyAttr = await cdp.evalJson(`document.documentElement.getAttribute('data-standby')`);
+  const standbyThemeColor = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
+  const standbyColorScheme = await cdp.evalJson(`document.querySelector('meta#hoot-color-scheme')?.getAttribute('content') || ''`);
   const standbyOverflow = await getHorizontalOverflow(cdp);
   const standbySlop = await runAntiSlopAudit(cdp, 'desk-standby');
   antiSlopViolations.push(...standbySlop.gradientHits, ...standbySlop.capsHits);
@@ -1171,6 +1187,8 @@ try {
     mobileAccountSheet.hasBackdrop &&
     mobileAccountSheet.overflow <= 0 &&
     standbyAttr === 'true' &&
+    standbyThemeColor === '#000000' &&
+    standbyColorScheme === 'dark' &&
     standbyOverflow <= 0 &&
     reducedMotionOk;
   recordCheck(
@@ -1324,26 +1342,36 @@ try {
 
     return cdp.evalJson(`(() => {
       const calls = window.__hootNotifCalls || [];
-      const doorbell = calls.find((c) => c.title === 'Hoot Detected!' && c.options?.body === 'Doorbell & Chime');
-      const emergency = calls.find((c) => c.title === 'Urgent Hoot!' && c.options?.body === 'Emergency & Sirens');
+      const doorbell = calls.find((c) => c.title === 'Doorbell & Chime');
+      const emergency = calls.find((c) => c.title === 'Urgent: Emergency & Sirens');
+      const hasActions = (c) =>
+        Array.isArray(c?.options?.actions) &&
+        c.options.actions.some((a) => a.action === 'got-it') &&
+        c.options.actions.some((a) => a.action === 'snooze-15');
       return {
         permission: Notification.permission,
         count: calls.length,
         doorbellOk: Boolean(
           doorbell &&
+            typeof doorbell.options?.body === 'string' &&
+            doorbell.options.body.includes('Heard at') &&
             doorbell.options.icon === '/icons/icon-192.png' &&
             doorbell.options.badge === '/icons/badge-96.png' &&
             doorbell.options.silent === false &&
             Array.isArray(doorbell.options.vibrate) &&
             doorbell.options.vibrate.length > 0 &&
-            doorbell.options.requireInteraction === false,
+            doorbell.options.requireInteraction === true &&
+            hasActions(doorbell),
         ),
         emergencyOk: Boolean(
           emergency &&
+            typeof emergency.options?.body === 'string' &&
+            emergency.options.body.includes('Heard at') &&
             emergency.options.silent === false &&
             Array.isArray(emergency.options.vibrate) &&
             emergency.options.vibrate.length > 0 &&
-            emergency.options.requireInteraction === true,
+            emergency.options.requireInteraction === true &&
+            hasActions(emergency),
         ),
       };
     })()`);
@@ -1367,7 +1395,8 @@ try {
   const swNotifText = existsSync(join(distDir, 'sw-notifications.js'))
     ? readFileSync(join(distDir, 'sw-notifications.js'), 'utf8')
     : '';
-  const swStopListeningWired = swNotifText.includes('HOOT_STOP_LISTENING');
+  const swActionsWired =
+    swNotifText.includes('HOOT_DISMISS_ALERT') && swNotifText.includes('HOOT_SNOOZE');
 
   const check8Ok =
     desktopNotif.permission === 'granted' &&
@@ -1377,12 +1406,12 @@ try {
     mobileNotif.doorbellOk &&
     mobileNotif.emergencyOk &&
     swNotifHandlerExists &&
-    swStopListeningWired;
+    swActionsWired;
   recordCheck(
     8,
-    'Real Desktop & Mobile SW Notifications (Hoot Detected!, Vibrate, Badge, Stop Action)',
+    'Real Desktop & Mobile SW Notifications (Sound-first, requireInteraction, Got it + Snooze 15m)',
     check8Ok,
-    `desktop(doorbell=${desktopNotif.doorbellOk},emergency=${desktopNotif.emergencyOk}), mobile(doorbell=${mobileNotif.doorbellOk},emergency=${mobileNotif.emergencyOk}), swNotifImported=${swNotifHandlerExists}, stopAction=${swStopListeningWired}`,
+    `desktop(doorbell=${desktopNotif.doorbellOk},emergency=${desktopNotif.emergencyOk}), mobile(doorbell=${mobileNotif.doorbellOk},emergency=${mobileNotif.emergencyOk}), swNotifImported=${swNotifHandlerExists}, swActions=${swActionsWired}`,
   );
 
   console.log('\n[verify:prod] Production Verification Summary:');

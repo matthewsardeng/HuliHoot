@@ -127,7 +127,11 @@ function StandbyOverlay({ snapshot, actions }: OledStandbyProps) {
               {standbyTitle}
             </p>
             <p className="hoot-standby-line">
-              {wakeLockActive ? 'Screen will stay on' : 'Screen may turn off. Keep the phone plugged in.'}
+              {!snapshot.preventSleep
+                ? 'Prevent sleep is off. Screen may turn off.'
+                : wakeLockActive
+                  ? 'Screen will stay on'
+                  : 'Screen may turn off. Keep the phone plugged in.'}
             </p>
             {canStart ? (
               <button type="button" className="hoot-btn" onClick={startListening} disabled={busy}>

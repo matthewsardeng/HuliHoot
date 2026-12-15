@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   BUILT_IN_TRIGGER_IDS,
   SENSITIVITY_MAX,
@@ -54,6 +54,7 @@ export function describeSensitivity(offset: number): string {
 }
 
 export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetProps) {
+  const preventSleepId = useId();
   const customTestIds = snapshot.customFingerprints.slice(0, 2).map((fp) => `custom:${fp.id}`);
   const testTriggers = [
     ...TEST_ALERT_IDS.filter((id) => BUILT_IN_TRIGGER_IDS.includes(id as never)),
@@ -141,14 +142,40 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
         <AlertDeliveryControls
           value={snapshot.delivery}
           onChange={actions.updateDelivery}
+          notificationPermission={snapshot.notificationPermission}
+          onRequestNotificationPermission={actions.requestNotificationPermission}
+          onTestSystemNotification={actions.sendTestSystemNotification}
         />
       </section>
 
-      {/* Appearance & History */}
+      {/* Screen & Appearance & History */}
       <section className="hoot-sheet-section" aria-labelledby="hoot-appearance-title">
         <h3 id="hoot-appearance-title" className="hoot-section-title">
-          Appearance and history
+          Display and history
         </h3>
+
+        <div className="hoot-row px-0" style={{ minHeight: 48 }}>
+          <HootIcon name="smartphone" size={19} style={{ color: 'var(--hoot-accent)' }} />
+          <div className="hoot-row-text">
+            <label htmlFor={preventSleepId} className="hoot-row-title block cursor-pointer">
+              Prevent sleep
+            </label>
+            <div className="hoot-row-detail">
+              Keep the screen awake while listening, paired, or in Desk Standby
+              {snapshot.wakeLockActive ? ' · Screen awake' : ''}
+            </div>
+          </div>
+          <label className="hoot-switch-hit" htmlFor={preventSleepId}>
+            <input
+              id={preventSleepId}
+              type="checkbox"
+              role="switch"
+              className="hoot-switch"
+              checked={snapshot.preventSleep}
+              onChange={(event) => actions.setPreventSleep(event.target.checked)}
+            />
+          </label>
+        </div>
 
         <div className="flex flex-col gap-2">
           <span className="hoot-small font-semibold">Icon accent color</span>

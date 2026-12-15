@@ -165,36 +165,42 @@ describe('HybridFusionEngine (v2)', () => {
       });
       expect(res.alert, `Unexpected alert for ${tc.name}`).toBeNull();
 
-      if (['speech-plosives', 'keyboard-typing', 'mouse-clicks'].includes(tc.name)) {
-        knockOn.resetState();
-        const withKnock = knockOn.evaluate({
-          nowMs: 11_000,
-          dsp: peakFrame,
-          baseline: quietBase,
-          yamnet: tc.yamnet,
-          dspDoublePulseDetected: dspPulse,
-        });
-        expect(withKnock.alert, `Knock fired for ${tc.name}`).toBeNull();
-      }
+      knockOn.resetState();
+      const withKnock = knockOn.evaluate({
+        nowMs: 11_000,
+        dsp: peakFrame,
+        baseline: quietBase,
+        yamnet: tc.yamnet,
+        dspDoublePulseDetected: dspPulse,
+      });
+      expect(withKnock.alert, `Knock fired for ${tc.name}`).toBeNull();
     }
   });
 
-  it('triggers Door Knock on a corroborated YAMNet knock or a strong one, only when turned on', () => {
+  it('triggers Door Knock on a corroborated YAMNet knock, a sharp short loud thud, or a strong single hit, only when turned on', () => {
     const quietBase = createDefaultBaseline(-68);
-    const knockDsp = makeDsp({
+    const moderateKnockDsp = makeDsp({
       timestampMs: 21_000,
-      crestFactorDb: 12,
+      crestFactorDb: 8.5,
       lowMidDominanceDb: 6,
-      rmsSnrDb: 18,
-      effectiveSnrDb: 20,
+      rmsSnrDb: 16,
+      effectiveSnrDb: 18,
       tonalityDb: 8,
+    });
+    const sharpLoudKnockDsp = makeDsp({
+      timestampMs: 22_000,
+      crestFactorDb: 10.5,
+      lowMidDominanceDb: 7,
+      rmsSnrDb: 22,
+      effectiveSnrDb: 24,
+      tonalityDb: 10,
     });
 
     const offByDefault = new HybridFusionEngine();
     expect(
       offByDefault.evaluate({
         nowMs: 21_000,
-        dsp: knockDsp,
+        dsp: sharpLoudKnockDsp,
         baseline: quietBase,
         yamnet: makeYamnet({ Knock: 0.9 }, 21_000),
         dspDoublePulseDetected: true,
@@ -205,37 +211,65 @@ describe('HybridFusionEngine (v2)', () => {
 
     const uncorroborated = engine.evaluate({
       nowMs: 21_000,
-      dsp: knockDsp,
+      dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.66 }, 21_000),
+      yamnet: makeYamnet({ Knock: 0.5 }, 21_000),
       dspDoublePulseDetected: false,
     });
     expect(uncorroborated.alert).toBeNull();
 
     const corroborated = engine.evaluate({
       nowMs: 21_200,
-      dsp: knockDsp,
+      dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ Knock: 0.66 }, 21_200),
+      yamnet: makeYamnet({ Knock: 0.5 }, 21_200),
       dspDoublePulseDetected: true,
     });
     expect(corroborated.alert?.triggerId).toBe('knock');
     expect(corroborated.alert?.categoryId).toBe('doors');
 
+    // Sudden short loud single thud fires in a quiet room via sharpSingleHit
+    const sharpEngine = new HybridFusionEngine({ enabledTriggers: { knock: true } });
+    const sharpSingle = sharpEngine.evaluate({
+      nowMs: 22_000,
+      dsp: sharpLoudKnockDsp,
+      baseline: quietBase,
+      yamnet: makeYamnet({ 'Thump, thud': 0.54 }, 22_000),
+      dspDoublePulseDetected: false,
+    });
+    expect(sharpSingle.alert?.triggerId).toBe('knock');
+    expect(sharpSingle.evaluations.knock.reason).toContain('sharp impulse');
+
+    // Sharp single shortcut is disabled when background suppression is active
+    const suppressedSharp = new HybridFusionEngine({ enabledTriggers: { knock: true } }).evaluate({
+      nowMs: 22_500,
+      dsp: sharpLoudKnockDsp,
+      baseline: quietBase,
+      yamnet: makeYamnet({ 'Thump, thud': 0.54, Music: 0.36 }, 22_500),
+      dspDoublePulseDetected: false,
+    });
+    expect(suppressedSharp.alert).toBeNull();
+
     const engine2 = new HybridFusionEngine({ enabledTriggers: { knock: true } });
     const strongSingle = engine2.evaluate({
       nowMs: 25_000,
-      dsp: knockDsp,
+      dsp: moderateKnockDsp,
       baseline: quietBase,
-      yamnet: makeYamnet({ 'Thump, thud': 0.8 }, 25_000),
+      yamnet: makeYamnet({ 'Thump, thud': 0.62 }, 25_000),
       dspDoublePulseDetected: false,
     });
     expect(strongSingle.alert?.triggerId).toBe('knock');
 
+    // Fast double-knock (90 ms apart) corroborates, while 40 ms decay does not self-corroborate
+    const impulseEngine = new HybridFusionEngine({ enabledTriggers: { knock: true } });
+    expect(impulseEngine.recordDspImpulse({ ...sharpLoudKnockDsp, timestampMs: 1000 })).toBe(false);
+    expect(impulseEngine.recordDspImpulse({ ...sharpLoudKnockDsp, timestampMs: 1040 })).toBe(false);
+    expect(impulseEngine.recordDspImpulse({ ...sharpLoudKnockDsp, timestampMs: 1090 })).toBe(true);
+
     const engine3 = new HybridFusionEngine({ enabledTriggers: { knock: true } });
     const weakTransient = engine3.evaluate({
       nowMs: 30_000,
-      dsp: { ...knockDsp, crestFactorDb: 7 },
+      dsp: { ...sharpLoudKnockDsp, crestFactorDb: 7 },
       baseline: quietBase,
       yamnet: makeYamnet({ Knock: 0.9 }, 30_000),
       dspDoublePulseDetected: true,
@@ -245,12 +279,21 @@ describe('HybridFusionEngine (v2)', () => {
 
     const quietKnock = engine3.evaluate({
       nowMs: 30_500,
-      dsp: { ...knockDsp, rmsSnrDb: 12 },
+      dsp: { ...sharpLoudKnockDsp, rmsSnrDb: 12 },
       baseline: quietBase,
       yamnet: makeYamnet({ Knock: 0.9 }, 30_500),
       dspDoublePulseDetected: true,
     });
     expect(quietKnock.alert).toBeNull();
+
+    const highFreqTransient = engine3.evaluate({
+      nowMs: 31_000,
+      dsp: { ...sharpLoudKnockDsp, lowMidDominanceDb: 2 },
+      baseline: quietBase,
+      yamnet: makeYamnet({ Knock: 0.9 }, 31_000),
+      dspDoublePulseDetected: true,
+    });
+    expect(highFreqTransient.alert).toBeNull();
   });
 
   it('requires 2 consecutive frames for moderate emergency / alarm_beep scores, or 1 strong frame', () => {

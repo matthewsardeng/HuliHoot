@@ -318,7 +318,7 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     dispatcher.dispose();
   });
 
-  it('requires interaction for emergency triggers and stamps the event time', async () => {
+  it('sets requireInteraction, sound-first titles, Got it + Snooze 15m actions, and cleans up OS notifications on dismiss', async () => {
     class FakeNotif {
       static permission: NotificationPermission = 'granted';
       static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
@@ -326,6 +326,87 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
       close = vi.fn();
     }
     const swNotify = vi.fn(async () => {});
+    const swClose = vi.fn(async () => {});
+    const dispatcher = new AlertDispatcher({
+      env: {
+        document: null,
+        vibrate: null,
+        NotificationCtor: FakeNotif as unknown as typeof Notification,
+        showServiceWorkerNotification: swNotify,
+        closeServiceWorkerNotifications: swClose,
+        createAudioContext: null,
+      },
+    });
+
+    await dispatcher.dispatch(makeAlert('emergency_siren', { label: 'Emergency & Sirens' }), {
+      osNotification: true,
+      osNotificationStack: true,
+      tabFlash: false,
+    });
+    await dispatcher.dispatch(
+      makeAlert('knock', {
+        id: 'evt-knock-remote',
+        label: 'Door Knock',
+        remote: true,
+        sourceDeviceName: 'Hallway Phone',
+      }),
+      {
+        osNotification: true,
+        osNotificationStack: false,
+        tabFlash: false,
+      },
+    );
+
+    const [emergencyTitle, emergencyOpts] = swNotify.mock.calls[0] as unknown as [
+      string,
+      ExtendedNotificationOptions,
+    ];
+    const [routineTitle, routineOpts] = swNotify.mock.calls[1] as unknown as [
+      string,
+      ExtendedNotificationOptions,
+    ];
+    expect(emergencyTitle).toBe('Urgent: Emergency & Sirens');
+    expect(emergencyOpts.requireInteraction).toBe(true);
+    expect(emergencyOpts.timestamp).toBe(1_700_000_000_000);
+    expect(emergencyOpts.actions).toEqual([
+      { action: 'got-it', title: 'Got it' },
+      { action: 'snooze-15', title: 'Snooze 15m' },
+    ]);
+    expect(emergencyOpts.data).toMatchObject({ alertId: 'evt-emergency_siren-1' });
+
+    expect(routineTitle).toBe('Door Knock');
+    expect(routineOpts.body).toContain('From Hallway Phone');
+    expect(routineOpts.requireInteraction).toBe(true);
+    expect(routineOpts.renotify).toBe(true);
+    expect(routineOpts.data).toMatchObject({ alertId: 'evt-knock-remote' });
+
+    // Dismissing individual alert closes its exact OS notification tag
+    await dispatcher.dismissAlertNotification('evt-emergency_siren-1');
+    expect(swClose).toHaveBeenCalledWith('hoot-evt-emergency_siren-1');
+
+    // Dismissing latest shared-tag alert closes hoot-latest
+    await dispatcher.dismissAlertNotification('evt-knock-remote');
+    expect(swClose).toHaveBeenCalledWith('hoot-latest');
+
+    // Dismissing all closes wildcard + tracked tags
+    await dispatcher.dismissAllAlertNotifications();
+    expect(swClose).toHaveBeenCalledWith('');
+
+    dispatcher.dispose();
+  });
+
+  it('retries SW notification without actions when platform rejects notification actions', async () => {
+    class FakeNotif {
+      static permission: NotificationPermission = 'granted';
+      static requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+    }
+    const swNotify = vi
+      .fn<(_title: string, _opts: ExtendedNotificationOptions) => Promise<void>>()
+      .mockRejectedValueOnce(new TypeError('Actions not supported'))
+      .mockResolvedValueOnce(undefined);
+
     const dispatcher = new AlertDispatcher({
       env: {
         document: null,
@@ -336,15 +417,14 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
       },
     });
 
-    await dispatcher.dispatch(makeAlert('emergency_siren'), { osNotification: true, tabFlash: false });
-    await dispatcher.dispatch(makeAlert('knock'), { osNotification: true, tabFlash: false });
-
-    const [, emergencyOpts] = swNotify.mock.calls[0] as unknown as [string, ExtendedNotificationOptions];
-    const [, routineOpts] = swNotify.mock.calls[1] as unknown as [string, ExtendedNotificationOptions];
-    expect(emergencyOpts.requireInteraction).toBe(true);
-    expect(emergencyOpts.timestamp).toBe(1_700_000_000_000);
-    expect(routineOpts.requireInteraction).toBe(false);
-
+    const res = await dispatcher.dispatch(makeAlert('doorbell'), {
+      osNotification: true,
+      tabFlash: false,
+    });
+    expect(res.notificationSent).toBe(true);
+    expect(swNotify).toHaveBeenCalledTimes(2);
+    expect(swNotify.mock.calls[0][1].actions).toHaveLength(2);
+    expect(swNotify.mock.calls[1][1].actions).toBeUndefined();
     dispatcher.dispose();
   });
 
@@ -414,8 +494,8 @@ describe('AlertDispatcher multi-modal alert delivery', () => {
     });
     expect(result1.notificationSent).toBe(true);
     expect(createdNotifications).toHaveLength(1);
-    expect(createdNotifications[0].title).toBe('Hoot Detected!');
-    expect(createdNotifications[0].options?.body).toBe('Alarm & Beep');
+    expect(createdNotifications[0].title).toBe('Alarm & Beep');
+    expect(createdNotifications[0].options?.body).toContain('HuliHoot');
     grantedDispatcher.dispose();
 
     const listeningCalls: Array<{ title: string; options: Record<string, unknown> }> = [];

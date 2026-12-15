@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import type { DeviceRole, HootActions, HootSnapshot } from '../../contracts';
 import { normalizeRoomCode } from '../../relay/deviceRelay';
 import { HootIcon } from '../icons/HootIcon';
+import { QrCodeScanner } from './QrCodeScanner';
 import { Sheet } from './Sheet';
 
 export interface PairDeviceSheetProps {
@@ -80,6 +81,7 @@ export function PairDeviceSheet({
   const isEditingNameRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [scanningQr, setScanningQr] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const deviceNameId = useId();
   const muteId = useId();
@@ -98,9 +100,16 @@ export function PairDeviceSheet({
       isEditingNameRef.current = false;
     } else {
       setCopied(false);
+      setScanningQr(false);
       setLocalError(null);
     }
   }, [open, relay.deviceName]);
+
+  useEffect(() => {
+    if (relay.roomCode) {
+      setScanningQr(false);
+    }
+  }, [relay.roomCode]);
 
   useEffect(() => {
     if (!isEditingNameRef.current) {
@@ -145,13 +154,12 @@ export function PairDeviceSheet({
     }
   };
 
-  const handleJoinCode = async (event: FormEvent) => {
-    event.preventDefault();
+  const joinCodeValue = async (rawCode: string) => {
     if (!snapshot.isOnline && account.configured) {
       setLocalError('You appear to be offline. Reconnect to pair across devices.');
       return;
     }
-    const clean = normalizeRoomCode(joinCode);
+    const clean = normalizeRoomCode(rawCode);
     if (!clean) {
       setLocalError('Enter a valid 6-character pairing code.');
       return;
@@ -166,6 +174,17 @@ export function PairDeviceSheet({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleJoinCode = async (event: FormEvent) => {
+    event.preventDefault();
+    await joinCodeValue(joinCode);
+  };
+
+  const handleQrDetected = (code: string) => {
+    setScanningQr(false);
+    setJoinCode(code);
+    void joinCodeValue(code);
   };
 
   const copyPairLink = async () => {
@@ -183,6 +202,19 @@ export function PairDeviceSheet({
   const signedIn = account.status === 'authenticated';
   const activeName = deviceNameDraft.trim() || relay.deviceName || 'this device';
   const showMuteToggle = relay.role !== 'receiver';
+  const hasConnectedPeers = relay.peers.length > 0;
+  const connectionBadgeLabel = hasConnectedPeers
+    ? 'Connected'
+    : relay.status === 'connecting'
+      ? 'Connecting'
+      : relay.status === 'connected'
+        ? 'Waiting for device'
+        : relay.status === 'local_only'
+          ? 'Local preview'
+          : 'Not connected';
+  const connectionBadgeClass = hasConnectedPeers
+    ? 'hoot-badge hoot-badge-success'
+    : 'hoot-badge hoot-badge-muted';
 
   return (
     <Sheet
@@ -289,7 +321,9 @@ export function PairDeviceSheet({
                 Auto-pair signed-in devices
               </label>
               <div className="hoot-row-detail">
-                Automatically link devices signed into {account.email}
+                {relay.mode === 'room' && relay.autoPairEnabled
+                  ? `Paused while in Quick Room — resumes for ${account.email} when you leave`
+                  : `Automatically link devices signed into ${account.email}`}
               </div>
             </div>
             <label className="hoot-switch-hit" htmlFor={autoPairId}>
@@ -298,7 +332,7 @@ export function PairDeviceSheet({
                 type="checkbox"
                 role="switch"
                 className="hoot-switch"
-                checked={relay.mode === 'account'}
+                checked={relay.autoPairEnabled}
                 onChange={(event) =>
                   actions.setRelayMode(event.target.checked ? 'account' : 'off')
                 }
@@ -308,7 +342,7 @@ export function PairDeviceSheet({
         </section>
       ) : null}
 
-      {/* Guest Pairing (Create or Join Code) */}
+      {/* Guest Pairing (Create, Scan QR, or Join Code) */}
       <section className="hoot-sheet-section" aria-labelledby="hoot-guest-pair-title">
         <h3 id="hoot-guest-pair-title" className="hoot-section-title">
           Quick room pairing
@@ -332,21 +366,42 @@ export function PairDeviceSheet({
                 className="hoot-btn hoot-btn-danger"
                 onClick={actions.leaveRelayRoom}
               >
-                Disconnect
+                {signedIn && relay.autoPairEnabled ? 'Leave room' : 'Disconnect'}
               </button>
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            <button
-              type="button"
-              className="hoot-btn hoot-btn-primary hoot-btn-block"
-              disabled={busy}
-              onClick={() => void handleCreateCode()}
-            >
-              <HootIcon name="qr" size={18} />
-              {busy ? 'Creating code' : 'Create code'}
-            </button>
+            {scanningQr ? (
+              <QrCodeScanner
+                onCodeDetected={handleQrDetected}
+                onCancel={() => setScanningQr(false)}
+              />
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  className="hoot-btn hoot-btn-primary"
+                  disabled={busy}
+                  onClick={() => void handleCreateCode()}
+                >
+                  <HootIcon name="qr" size={18} />
+                  {busy ? 'Creating' : 'Create code'}
+                </button>
+                <button
+                  type="button"
+                  className="hoot-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setLocalError(null);
+                    setScanningQr(true);
+                  }}
+                >
+                  <HootIcon name="camera" size={18} style={{ color: 'var(--hoot-accent)' }} />
+                  Scan QR
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleJoinCode} className="flex flex-col gap-2">
               <div className="hoot-field">
@@ -390,20 +445,18 @@ export function PairDeviceSheet({
           <h3 id="hoot-peers-title" className="hoot-section-title">
             Connected devices ({relay.peers.length})
           </h3>
-          <span className="hoot-badge hoot-badge-muted">
-            {relay.status === 'connected'
-              ? 'Connected'
-              : relay.status === 'connecting'
-                ? 'Connecting'
-                : relay.status === 'local_only'
-                  ? 'Local preview'
-                  : 'Not connected'}
+          <span className={connectionBadgeClass}>
+            {connectionBadgeLabel}
           </span>
         </div>
 
         {relay.peers.length === 0 ? (
           <p className="hoot-muted hoot-small m-0">
-            No other devices connected yet. Open HuliHoot on your other device and scan the QR code or enter the code.
+            {relay.mode === 'account' && account.email
+              ? `Waiting for another device signed into ${account.email}. Open HuliHoot on your other device and sign in to link automatically.`
+              : relay.mode === 'room' && relay.roomCode
+                ? `Waiting for another device to join room ${relay.roomCode}. Scan the QR code or enter the code on your other device.`
+                : 'No other devices connected yet. Open HuliHoot on your other device and scan the QR code or enter the code.'}
           </p>
         ) : (
           <ul className="m-0 list-none p-0">

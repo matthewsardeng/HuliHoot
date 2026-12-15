@@ -82,6 +82,7 @@ type DirtyField =
   | 'addedLibrarySounds'
   | 'accentColor'
   | 'showLiveHearingPill'
+  | 'preventSleep'
   | 'historyLimit'
   | 'relayPreferences';
 
@@ -289,9 +290,11 @@ export class LiveHootAdapter implements HootController {
   };
   private accentColor: AccentColorId = 'amber';
   private showLiveHearingPill = false;
+  private preventSleep = true;
   private historyLimit: HistoryLimit = 200;
   private standbyActive = false;
   private wakeLockActive = false;
+  private notificationPermission: NotificationPermission | 'unsupported' = 'unsupported';
   private offlineReady = false;
   private isOnline: boolean;
   private activeAlerts: AlertEvent[] = [];
@@ -308,6 +311,7 @@ export class LiveHootAdapter implements HootController {
   private unsubscribeAlerts: (() => void) | null = null;
   private unsubscribeRelayState: (() => void) | null = null;
   private unsubscribeRelayAlerts: (() => void) | null = null;
+  private unsubscribeRelayDismiss: (() => void) | null = null;
   private readonly hydrationPromise: Promise<void>;
 
   private readonly handleOnline = (): void => {
@@ -330,11 +334,42 @@ export class LiveHootAdapter implements HootController {
     this.rebuildAndEmitImmediate();
   };
 
+  private readonly handleVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      const nextPerm = this.dispatcher.getNotificationPermission();
+      if (nextPerm !== this.notificationPermission) {
+        this.notificationPermission = nextPerm;
+        this.rebuildAndEmitImmediate();
+      }
+      void this.syncWakeLock();
+    }
+  };
+
   private readonly handleSwMessage = (event: MessageEvent): void => {
     if (this.disposed) return;
-    const data = event?.data as { type?: string } | null | undefined;
-    if (data?.type === 'HOOT_STOP_LISTENING') {
+    const data = event?.data as
+      | { type?: string; alertId?: string | null; minutes?: number }
+      | null
+      | undefined;
+    if (!data?.type) return;
+    if (data.type === 'HOOT_STOP_LISTENING') {
       this.actions.disarm();
+    } else if (data.type === 'HOOT_DISMISS_ALERT') {
+      if (typeof data.alertId === 'string' && data.alertId) {
+        this.actions.dismissAlert(data.alertId);
+      } else {
+        this.actions.dismissActiveAlert();
+      }
+    } else if (data.type === 'HOOT_SNOOZE') {
+      const minutes =
+        typeof data.minutes === 'number' && Number.isFinite(data.minutes) && data.minutes > 0
+          ? data.minutes
+          : 15;
+      this.actions.snoozeFor(minutes);
+      if (typeof data.alertId === 'string' && data.alertId) {
+        this.actions.dismissAlert(data.alertId);
+      }
     }
   };
 
@@ -412,16 +447,27 @@ export class LiveHootAdapter implements HootController {
 
     this.accountState = this.accountSync.getState();
     this.relayState = this.relay.getState();
+    this.notificationPermission = this.dispatcher.getNotificationPermission();
     this.snapshot = this.buildSnapshot();
 
     this.unsubscribeRelayState = this.relay.subscribe((nextRelay) => {
       if (this.disposed) return;
       this.relayState = nextRelay;
+      void this.syncWakeLock();
       this.rebuildAndEmitImmediate();
     });
 
     this.unsubscribeRelayAlerts = this.relay.onRemoteAlert((remoteAlert) => {
       this.handleRemoteAlert(remoteAlert);
+    });
+
+    this.unsubscribeRelayDismiss = this.relay.onRemoteDismiss((dismissEvent) => {
+      if (this.disposed) return;
+      if (dismissEvent.scope === 'all') {
+        this.applyDismissAllAlerts(false);
+      } else {
+        this.applyDismissAlert(dismissEvent.alertId, false);
+      }
     });
 
     let prevMonitorState = this.monitor.getState();
@@ -438,11 +484,7 @@ export class LiveHootAdapter implements HootController {
         prevMonitorState.status === 'teaching';
       if (isListeningNow !== wasListening) {
         this.relay.setListening(isListeningNow);
-        if (isListeningNow) {
-          void this.dispatcher.showListeningNotification();
-        } else {
-          void this.dispatcher.clearListeningNotification();
-        }
+        void this.syncWakeLock();
       }
 
       const discreteChange =
@@ -469,6 +511,10 @@ export class LiveHootAdapter implements HootController {
     if (this.win) {
       this.win.addEventListener('online', this.handleOnline);
       this.win.addEventListener('offline', this.handleOffline);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
 
     if (typeof this.nav?.serviceWorker?.addEventListener === 'function') {
@@ -508,14 +554,9 @@ export class LiveHootAdapter implements HootController {
       if (this.disposed || this.relayState.role === 'receiver') return;
       await this.monitor.arm();
       if (!this.disposed && this.monitor.getState().status !== 'error') {
+        void this.syncWakeLock();
         if (this.dispatcher.getNotificationPermission() === 'default') {
-          void this.dispatcher.requestNotificationPermission().then((perm) => {
-            if (!this.disposed && perm === 'granted' && this.monitor.getState().status === 'listening') {
-              void this.dispatcher.showListeningNotification();
-            }
-          });
-        } else if (this.dispatcher.getNotificationPermission() === 'granted') {
-          void this.dispatcher.showListeningNotification();
+          void this.actions.requestNotificationPermission();
         }
       }
     },
@@ -523,10 +564,9 @@ export class LiveHootAdapter implements HootController {
     disarm: () => {
       if (this.disposed) return;
       this.standbyActive = false;
-      this.wakeLockActive = false;
-      void this.dispatcher.setWakeLockDesired(false);
       void this.dispatcher.clearListeningNotification();
       void this.monitor.disarm();
+      void this.syncWakeLock(true);
       this.rebuildAndEmitImmediate();
     },
 
@@ -736,6 +776,9 @@ export class LiveHootAdapter implements HootController {
       if (typeof patch.cooldownSec === 'number' && Number.isFinite(patch.cooldownSec)) {
         this.monitor.setCooldownMs(Math.max(0, patch.cooldownSec * 1000));
       }
+      if (patch.osNotification === true && this.dispatcher.getNotificationPermission() === 'default') {
+        void this.actions.requestNotificationPermission();
+      }
       const nextOutputMode: OutputMode = this.delivery.chimeEnabled ? 'chime' : 'visual';
       void this.db
         .savePreferences({ delivery: this.delivery, outputMode: nextOutputMode })
@@ -809,31 +852,72 @@ export class LiveHootAdapter implements HootController {
       this.actions.triggerSimulatedAlert(triggerId ?? 'doorbell');
     },
 
+    requestNotificationPermission: async () => {
+      if (this.disposed) return this.notificationPermission;
+      const perm = await this.dispatcher.requestNotificationPermission();
+      if (this.disposed) return perm;
+      this.notificationPermission = perm;
+      this.rebuildAndEmitImmediate();
+      return perm;
+    },
+
+    sendTestSystemNotification: async () => {
+      if (this.disposed) return false;
+      if (this.dispatcher.getNotificationPermission() === 'default') {
+        await this.actions.requestNotificationPermission();
+      }
+      if (this.disposed) return false;
+      const perm = this.dispatcher.getNotificationPermission();
+      if (perm !== this.notificationPermission) {
+        this.notificationPermission = perm;
+        this.rebuildAndEmitImmediate();
+      }
+      if (perm !== 'granted') return false;
+      const meta = getTriggerMeta('doorbell', this.monitor.getState().customFingerprints);
+      const testEvent: AlertEvent = {
+        id: createUniqueAlertId(++this.simulatedSeq),
+        triggerId: 'doorbell',
+        categoryId: meta.categoryId,
+        label: meta.label,
+        timestampMs: Date.now(),
+        confidence: 0.95,
+        snrDb: 18.5,
+        latencyMs: 0,
+        matchedLabel: meta.label,
+        explanation: `${meta.label} (System Notification Test)`,
+        simulated: true,
+      };
+      return this.dispatcher.sendSystemNotification(testEvent, {
+        ...this.delivery,
+        osNotification: true,
+      });
+    },
+
+    setPreventSleep: (enabled: boolean) => {
+      if (this.disposed) return;
+      this.dirtyFields.add('preventSleep');
+      this.preventSleep = enabled;
+      void this.db.savePreferences({ preventSleep: enabled });
+      void this.syncWakeLock();
+      this.rebuildAndEmitImmediate();
+    },
+
     setStandbyActive: async (active: boolean) => {
       if (this.disposed) return;
       this.standbyActive = active;
-      this.wakeLockActive = await this.dispatcher.setWakeLockDesired(active);
+      await this.syncWakeLock();
       if (this.disposed) return;
       this.rebuildAndEmitImmediate();
     },
 
     dismissAlert: (alertId: string) => {
       if (this.disposed) return;
-      this.clearAutoDismissTimer(alertId);
-      const nextActive = this.activeAlerts.filter((evt) => evt.id !== alertId);
-      this.activeAlerts = nextActive;
-      if (nextActive.length === 0) {
-        this.dispatcher.dismiss();
-      }
-      this.rebuildAndEmitImmediate();
+      this.applyDismissAlert(alertId, true);
     },
 
     dismissAllAlerts: () => {
       if (this.disposed) return;
-      this.clearAllAutoDismissTimers();
-      this.activeAlerts = [];
-      this.dispatcher.dismiss();
-      this.rebuildAndEmitImmediate();
+      this.applyDismissAllAlerts(true);
     },
 
     dismissActiveAlert: () => {
@@ -973,7 +1057,14 @@ export class LiveHootAdapter implements HootController {
       this.dirtyFields.add('outputMode');
 
       this.activeProfileId = profile.id;
-      this.delivery = { ...profile.delivery };
+      const preserveOsNotif = profile.builtIn
+        ? {
+            osNotification: this.delivery.osNotification,
+            osNotificationSound: this.delivery.osNotificationSound,
+            osNotificationStack: this.delivery.osNotificationStack,
+          }
+        : {};
+      this.delivery = { ...profile.delivery, ...preserveOsNotif };
       if (profile.deliveryOverrides) {
         this.dirtyFields.add('deliveryOverrides');
         this.deliveryOverrides = {
@@ -1146,6 +1237,12 @@ export class LiveHootAdapter implements HootController {
 
     setRelayMode: (mode: RelayMode) => {
       if (this.disposed) return;
+      this.dirtyFields.add('relayPreferences');
+      if (mode === 'account') {
+        void this.db.savePreferences({ relayPreferences: { autoPairEnabled: true } });
+      } else if (mode === 'off') {
+        void this.db.savePreferences({ relayPreferences: { autoPairEnabled: false } });
+      }
       void this.relay.setMode(mode);
     },
 
@@ -1179,13 +1276,14 @@ export class LiveHootAdapter implements HootController {
       if (this.disposed) return;
       await this.accountSync.signInWithEmail(email, password);
       this.syncAccountSnapshot();
-      if (
-        !this.disposed &&
-        options?.autoEnableSync &&
-        this.accountSync.getState().status === 'authenticated' &&
-        !this.accountSync.getState().cloudSyncConsent
-      ) {
-        await this.actions.setCloudSyncConsent(true);
+      if (!this.disposed && this.accountSync.getState().status === 'authenticated') {
+        this.dirtyFields.add('relayPreferences');
+        await this.relay.setAutoPairEnabled(true);
+        await this.relay.setAccountContext(this.accountSync.getUserId());
+        void this.db.savePreferences({ relayPreferences: { autoPairEnabled: true } });
+        if (options?.autoEnableSync && !this.accountSync.getState().cloudSyncConsent) {
+          await this.actions.setCloudSyncConsent(true);
+        }
       }
     },
 
@@ -1193,20 +1291,28 @@ export class LiveHootAdapter implements HootController {
       if (this.disposed) return;
       await this.accountSync.signUpWithEmail(email, password);
       this.syncAccountSnapshot();
-      if (
-        !this.disposed &&
-        this.accountSync.getState().status === 'authenticated' &&
-        !this.accountSync.getState().cloudSyncConsent
-      ) {
-        await this.actions.setCloudSyncConsent(true);
+      if (!this.disposed && this.accountSync.getState().status === 'authenticated') {
+        this.dirtyFields.add('relayPreferences');
+        await this.relay.setAutoPairEnabled(true);
+        await this.relay.setAccountContext(this.accountSync.getUserId());
+        void this.db.savePreferences({ relayPreferences: { autoPairEnabled: true } });
+        if (!this.accountSync.getState().cloudSyncConsent) {
+          await this.actions.setCloudSyncConsent(true);
+        }
       }
     },
 
     signOut: async () => {
       if (this.disposed) return;
       this.dirtyFields.add('cloudSyncConsent');
+      this.dirtyFields.add('relayPreferences');
       await this.accountSync.signOut();
-      await this.db.savePreferences({ cloudSyncConsent: false });
+      await this.relay.setAccountContext(null);
+      await this.relay.setAutoPairEnabled(true);
+      await this.db.savePreferences({
+        cloudSyncConsent: false,
+        relayPreferences: { autoPairEnabled: true },
+      });
       this.syncAccountSnapshot();
     },
 
@@ -1260,6 +1366,10 @@ export class LiveHootAdapter implements HootController {
       this.win.removeEventListener('offline', this.handleOffline);
     }
 
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+
     if (typeof this.nav?.serviceWorker?.removeEventListener === 'function') {
       this.nav.serviceWorker.removeEventListener('message', this.handleSwMessage);
     }
@@ -1283,6 +1393,8 @@ export class LiveHootAdapter implements HootController {
     this.unsubscribeRelayState = null;
     this.unsubscribeRelayAlerts?.();
     this.unsubscribeRelayAlerts = null;
+    this.unsubscribeRelayDismiss?.();
+    this.unsubscribeRelayDismiss = null;
 
     this.relay.dispose();
     this.dispatcher.dispose();
@@ -1348,6 +1460,9 @@ export class LiveHootAdapter implements HootController {
       if (!this.dirtyFields.has('showLiveHearingPill')) {
         this.showLiveHearingPill = prefs.showLiveHearingPill;
       }
+      if (!this.dirtyFields.has('preventSleep')) {
+        this.preventSleep = prefs.preventSleep;
+      }
       if (!this.dirtyFields.has('historyLimit')) {
         this.historyLimit = prefs.historyLimit;
       }
@@ -1355,6 +1470,7 @@ export class LiveHootAdapter implements HootController {
         this.relay.setDeviceName(prefs.relayPreferences.deviceName);
         this.relay.setRole(prefs.relayPreferences.role);
         this.relay.setMuteLocalWhileRelaying(prefs.relayPreferences.muteLocalWhileRelaying);
+        await this.relay.setAutoPairEnabled(prefs.relayPreferences.autoPairEnabled);
       }
 
       if (!this.dirtyFields.has('alertsCleared') && local.recentAlerts.length > 0) {
@@ -1378,12 +1494,17 @@ export class LiveHootAdapter implements HootController {
     await this.checkOfflineReady();
     if (this.disposed) return;
 
+    // Clean up any stale sticky "listening" shade notification left by an older build
+    void this.dispatcher.clearListeningNotification();
+
+    await this.handleUrlDeepLinks();
+    if (this.disposed) return;
+
     await this.accountSync.init();
     if (this.disposed) return;
     await this.relay.setAccountContext(this.accountSync.getUserId());
     this.syncAccountSnapshot();
-
-    await this.handleUrlDeepLinks();
+    await this.syncWakeLock();
   }
 
   private async handleUrlDeepLinks(): Promise<void> {
@@ -1615,6 +1736,63 @@ export class LiveHootAdapter implements HootController {
     this.rebuildAndEmitImmediate();
   }
 
+  private shouldHoldWakeLock(forceNotListening = false): boolean {
+    if (!this.preventSleep) return false;
+    const status = this.monitor.getState().status;
+    const isListening =
+      !forceNotListening &&
+      (status === 'listening' ||
+        status === 'calibrating' ||
+        status === 'teaching' ||
+        status === 'starting');
+    const isPaired =
+      this.relayState.status === 'connected' ||
+      this.relayState.status === 'local_only' ||
+      this.relayState.peers.length > 0;
+    return isListening || isPaired || this.standbyActive;
+  }
+
+  private async syncWakeLock(forceNotListening = false): Promise<boolean> {
+    if (this.disposed) return false;
+    const desired = this.shouldHoldWakeLock(forceNotListening);
+    if (!desired && this.wakeLockActive) {
+      this.wakeLockActive = false;
+      this.rebuildAndEmitImmediate();
+    }
+    const active = await this.dispatcher.setWakeLockDesired(desired);
+    if (this.disposed) return false;
+    if (this.wakeLockActive !== active) {
+      this.wakeLockActive = active;
+      this.rebuildAndEmitImmediate();
+    }
+    return active;
+  }
+
+  private applyDismissAlert(alertId: string, broadcastToPeers: boolean): void {
+    this.clearAutoDismissTimer(alertId);
+    const nextActive = this.activeAlerts.filter((evt) => evt.id !== alertId);
+    this.activeAlerts = nextActive;
+    void this.dispatcher.dismissAlertNotification(alertId);
+    if (nextActive.length === 0) {
+      this.dispatcher.dismiss();
+    }
+    if (broadcastToPeers) {
+      void this.relay.publishDismiss(alertId);
+    }
+    this.rebuildAndEmitImmediate();
+  }
+
+  private applyDismissAllAlerts(broadcastToPeers: boolean): void {
+    this.clearAllAutoDismissTimers();
+    this.activeAlerts = [];
+    this.dispatcher.dismiss();
+    void this.dispatcher.dismissAllAlertNotifications();
+    if (broadcastToPeers) {
+      void this.relay.publishDismiss();
+    }
+    this.rebuildAndEmitImmediate();
+  }
+
   private scheduleAutoDismiss(alertId: string, autoDismissSec: number): void {
     this.clearAutoDismissTimer(alertId);
     if (!Number.isFinite(autoDismissSec) || autoDismissSec <= 0) return;
@@ -1669,11 +1847,13 @@ export class LiveHootAdapter implements HootController {
       addedLibrarySounds: [...monitorState.addedLibrarySounds],
       accentColor: this.accentColor,
       showLiveHearingPill: this.showLiveHearingPill,
+      preventSleep: this.preventSleep,
       historyLimit: this.historyLimit,
       relayPreferences: {
         deviceName: this.relayState.deviceName,
         role: this.relayState.role,
         muteLocalWhileRelaying: this.relayState.muteLocalWhileRelaying,
+        autoPairEnabled: this.relayState.autoPairEnabled,
       },
       updatedAtMs: Date.now(),
     };
@@ -1697,7 +1877,9 @@ export class LiveHootAdapter implements HootController {
       presetId: m.presetId,
       outputMode: this.delivery.chimeEnabled ? 'chime' : 'visual',
       standbyActive: this.standbyActive,
+      preventSleep: this.preventSleep,
       wakeLockActive: this.wakeLockActive,
+      notificationPermission: this.notificationPermission,
       enabledTriggers: m.enabledTriggers,
       sensitivityOffsets: m.sensitivityOffsets,
       addedLibrarySounds: m.addedLibrarySounds,

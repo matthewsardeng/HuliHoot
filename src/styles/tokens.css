@@ -172,12 +172,17 @@ html:root {
 
 html {
   font-family: var(--font-sans);
+  background-color: var(--canvas);
+  color: var(--ink);
+  min-height: 100%;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-padding-block-start: var(--topbar-height);
 }
 
 body {
+  margin: 0;
+  min-height: 100dvh;
   background-color: var(--canvas);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;

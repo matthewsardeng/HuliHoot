@@ -247,6 +247,7 @@ export class WakeLockManager {
 }
 
 export const LISTENING_NOTIFICATION_TAG = 'hoot-listening';
+export const ALERT_LATEST_NOTIFICATION_TAG = 'hoot-latest';
 
 export interface NotificationActionOption {
   action: string;
@@ -258,6 +259,7 @@ export type ExtendedNotificationOptions = NotificationOptions & {
   vibrate?: number[];
   timestamp?: number;
   actions?: NotificationActionOption[];
+  data?: Record<string, unknown>;
 };
 
 export interface AlertEnvironment {
@@ -367,8 +369,11 @@ function resolveDefaultSwCloser(): ((tag: string) => Promise<void>) | null {
     if (!registration || typeof registration.getNotifications !== 'function') {
       return;
     }
-    const existing = await registration.getNotifications({ tag });
+    const existing = tag
+      ? await registration.getNotifications({ tag })
+      : await registration.getNotifications();
     for (const notif of existing) {
+      if (!tag && notif.tag && !notif.tag.startsWith('hoot-')) continue;
       try {
         notif.close();
       } catch {
@@ -376,6 +381,18 @@ function resolveDefaultSwCloser(): ((tag: string) => Promise<void>) | null {
       }
     }
   };
+}
+
+function formatAlertClock(timestampMs: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(timestampMs));
+  } catch {
+    const d = new Date(timestampMs);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
 }
 
 export class AlertDispatcher {
@@ -397,6 +414,9 @@ export class AlertDispatcher {
 
   private audioCtx: AudioContext | null = null;
   private activeNotification: Notification | null = null;
+  private activeNotificationAlertId: string | null = null;
+  private readonly alertNotificationTags = new Map<string, string>();
+  private latestSharedTagAlertId: string | null = null;
   private vibrationActive = false;
   private flashIntervalId: ReturnType<typeof setInterval> | null = null;
   private flashTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -543,16 +563,7 @@ export class AlertDispatcher {
 
   dismiss(): void {
     this.stopTitleAndFaviconFlash();
-    if (this.activeNotification) {
-      const notif = this.activeNotification;
-      this.activeNotification = null;
-      try {
-        notif.onclick = null;
-        notif.close();
-      } catch {
-        // Ignore notification close failures
-      }
-    }
+    this.closeActiveWindowNotification();
     if (this.vibrationActive && this.vibrateFn) {
       this.vibrationActive = false;
       try {
@@ -560,6 +571,82 @@ export class AlertDispatcher {
       } catch {
         // Ignore vibrate stop errors
       }
+    }
+  }
+
+  /**
+   * Automatically closes the OS / Service Worker notification belonging to a
+   * dismissed alert (whether dismissed locally, via notification action, or from a paired device).
+   */
+  async dismissAlertNotification(alertId: string): Promise<void> {
+    if (this.activeNotificationAlertId === alertId) {
+      this.closeActiveWindowNotification();
+    }
+
+    const trackedTag = this.alertNotificationTags.get(alertId);
+    this.alertNotificationTags.delete(alertId);
+
+    const tagsToClose = new Set<string>();
+    if (trackedTag === ALERT_LATEST_NOTIFICATION_TAG) {
+      if (this.latestSharedTagAlertId === alertId) {
+        this.latestSharedTagAlertId = null;
+        tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
+      }
+    } else if (trackedTag) {
+      tagsToClose.add(trackedTag);
+    } else {
+      tagsToClose.add(`hoot-${alertId}`);
+      if (this.latestSharedTagAlertId === alertId) {
+        this.latestSharedTagAlertId = null;
+        tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
+      }
+    }
+
+    if (!this.swCloser) return;
+    for (const tag of tagsToClose) {
+      try {
+        await this.swCloser(tag);
+      } catch {
+        // Ignore close failures
+      }
+    }
+  }
+
+  /**
+   * Closes all active HuliHoot alert OS / Service Worker notifications.
+   */
+  async dismissAllAlertNotifications(): Promise<void> {
+    this.closeActiveWindowNotification();
+    const tagsToClose = new Set<string>(this.alertNotificationTags.values());
+    tagsToClose.add(ALERT_LATEST_NOTIFICATION_TAG);
+    this.alertNotificationTags.clear();
+    this.latestSharedTagAlertId = null;
+
+    if (!this.swCloser) return;
+    try {
+      await this.swCloser('');
+    } catch {
+      // Ignore wildcard close failures
+    }
+    for (const tag of tagsToClose) {
+      try {
+        await this.swCloser(tag);
+      } catch {
+        // Ignore close failures
+      }
+    }
+  }
+
+  private closeActiveWindowNotification(): void {
+    if (!this.activeNotification) return;
+    const notif = this.activeNotification;
+    this.activeNotification = null;
+    this.activeNotificationAlertId = null;
+    try {
+      notif.onclick = null;
+      notif.close();
+    } catch {
+      // Ignore notification close failures
     }
   }
 
@@ -636,6 +723,18 @@ export class AlertDispatcher {
     }
   }
 
+  /**
+   * Sends a single system OS notification immediately (used for "Test system notification").
+   */
+  async sendSystemNotification(
+    event: AlertEvent,
+    options?: DispatchOptions,
+  ): Promise<boolean> {
+    if (this.disposed) return false;
+    const delivery = normalizeDispatchConfig(options);
+    return this.sendDesktopNotification(event, { ...delivery, osNotification: true });
+  }
+
   private async sendDesktopNotification(
     event: AlertEvent,
     delivery: AlertDeliveryConfig,
@@ -645,35 +744,69 @@ export class AlertDispatcher {
     }
 
     const isEmergency = isEmergencyTrigger(event.triggerId);
-    const title = isEmergency ? 'Urgent Hoot!' : 'Hoot Detected!';
+    const title = isEmergency ? `Urgent: ${event.label}` : event.label;
+    const timeText = formatAlertClock(event.timestampMs);
+    const testSuffix = event.simulated ? ' (test)' : '';
     const body =
       event.remote && event.sourceDeviceName
-        ? `${event.label} · ${event.sourceDeviceName}`
-        : event.label;
-    const notifOptions: ExtendedNotificationOptions = {
+        ? `From ${event.sourceDeviceName} · Heard at ${timeText}${testSuffix}`
+        : `HuliHoot · Heard at ${timeText}${testSuffix}`;
+    const tag = delivery.osNotificationStack
+      ? `hoot-${event.id}`
+      : ALERT_LATEST_NOTIFICATION_TAG;
+
+    const baseNotifOptions: ExtendedNotificationOptions = {
       body,
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
-      tag: delivery.osNotificationStack ? `hoot-${event.id}` : 'hoot-latest',
+      tag,
       silent: !delivery.osNotificationSound,
-      requireInteraction: isEmergency,
+      requireInteraction: true,
       timestamp: event.timestampMs,
+      data: {
+        alertId: event.id,
+        triggerId: event.triggerId,
+        url: '/',
+      },
       ...(delivery.osNotificationStack ? {} : { renotify: true }),
     };
     // Chrome throws a TypeError when `silent: true` is combined with `vibrate`.
     if (delivery.vibrateEnabled && delivery.osNotificationSound) {
       const pattern = VIBRATE_PATTERNS[delivery.vibratePattern] ?? VIBRATE_PATTERNS.double;
-      notifOptions.vibrate = [...pattern];
+      baseNotifOptions.vibrate = [...pattern];
     }
 
+    const swNotifOptions: ExtendedNotificationOptions = {
+      ...baseNotifOptions,
+      actions: [
+        { action: 'got-it', title: 'Got it' },
+        { action: 'snooze-15', title: 'Snooze 15m' },
+      ],
+    };
+
+    const trackTag = () => {
+      this.alertNotificationTags.set(event.id, tag);
+      if (tag === ALERT_LATEST_NOTIFICATION_TAG) {
+        this.latestSharedTagAlertId = event.id;
+      }
+    };
+
     // Prefer Service Worker registration.showNotification FIRST when active
-    // (required for Android WebAPK HuliHoot owl badge & icon branding).
+    // (required for Android WebAPK HuliHoot owl badge, heads-up popups, and action buttons).
     if (this.swNotifier) {
       try {
-        await this.swNotifier(title, notifOptions);
+        await this.swNotifier(title, swNotifOptions);
+        trackTag();
         return true;
       } catch {
-        // Fall back to window Notification constructor below
+        // Retry without actions if a browser/platform rejects notification actions
+        try {
+          await this.swNotifier(title, baseNotifOptions);
+          trackTag();
+          return true;
+        } catch {
+          // Fall back to window Notification constructor below
+        }
       }
     }
 
@@ -683,13 +816,9 @@ export class AlertDispatcher {
 
     try {
       if (!delivery.osNotificationStack && this.activeNotification) {
-        try {
-          this.activeNotification.close();
-        } catch {
-          // Ignore close error on prior notification
-        }
+        this.closeActiveWindowNotification();
       }
-      const notification = new this.notificationCtor(title, notifOptions);
+      const notification = new this.notificationCtor(title, baseNotifOptions);
       notification.onclick = () => {
         try {
           this.focusWindow?.();
@@ -703,6 +832,8 @@ export class AlertDispatcher {
         }
       };
       this.activeNotification = notification;
+      this.activeNotificationAlertId = event.id;
+      trackTag();
       return true;
     } catch {
       return false;

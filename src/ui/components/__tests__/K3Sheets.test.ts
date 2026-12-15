@@ -95,6 +95,7 @@ describe('TuningSheet', () => {
       'Loud room',
       'How alerts reach you',
       'Play a chime in your headphones',
+      'Prevent sleep',
       'Owl Amber',
       'Soft Indigo',
       'Test an alert',
@@ -254,7 +255,23 @@ describe('PairDeviceSheet', () => {
     expect(idleHtml).toContain('Listener Only');
     expect(idleHtml).toContain('Receiver Only');
     expect(idleHtml).toContain('Create code');
+    expect(idleHtml).toContain('Scan QR');
     expect(idleHtml).toContain('Join code');
+
+    const waitingSnapshot: HootSnapshot = {
+      ...base,
+      relay: {
+        ...base.relay,
+        mode: 'account',
+        status: 'connected',
+        peers: [],
+      },
+    };
+    const waitingHtml = renderToStaticMarkup(
+      createElement(PairDeviceSheet, { open: true, onClose: noop, snapshot: waitingSnapshot, actions }),
+    );
+    expect(waitingHtml).toContain('Waiting for device');
+    expect(waitingHtml).not.toContain('>Connected<');
 
     const pairedSnapshot: HootSnapshot = {
       ...base,

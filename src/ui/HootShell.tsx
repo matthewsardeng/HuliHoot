@@ -113,7 +113,7 @@ export function HootShell({ controller }: HootShellProps) {
         <TopBar
           theme={theme}
           onThemeChange={changeTheme}
-          relayConnected={snapshot.relay.status === 'connected' || snapshot.relay.peers.length > 0}
+          relayConnected={snapshot.relay.peers.length > 0}
           accountSignedIn={snapshot.account.status === 'authenticated'}
           onOpenPair={() => setPanel('pair')}
           onOpenStandby={() => void actions.setStandbyActive(true)}
