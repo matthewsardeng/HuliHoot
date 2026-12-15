@@ -76,21 +76,21 @@ export const ENVIRONMENT_PRESETS: Record<EnvironmentPresetId, EnvironmentPreset>
     label: 'Quiet Room',
     description: 'Home office, study, or bedroom with minimal background hum.',
     confidenceOffset: 0,
-    minSnrDb: 10,
+    minSnrDb: 7,
   },
   fan_ac: {
     id: 'fan_ac',
     label: 'Fan / AC',
     description: 'Steady air-conditioning, ceiling fan, or desktop hum.',
-    confidenceOffset: 0.04,
-    minSnrDb: 12,
+    confidenceOffset: 0.03,
+    minSnrDb: 9,
   },
   noisy_cafe: {
     id: 'noisy_cafe',
     label: 'Noisy Cafe',
     description: 'Ambient chatter, background music, or street traffic.',
-    confidenceOffset: 0.09,
-    minSnrDb: 15,
+    confidenceOffset: 0.07,
+    minSnrDb: 12,
   },
 };
 

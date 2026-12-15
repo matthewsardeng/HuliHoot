@@ -124,11 +124,6 @@ const BACKGROUND_SUPPRESSION_CLASSES: ReadonlyArray<{
     badge: 'Traffic noise detected — tightened sensitivity',
   },
   {
-    label: 'Inside, small room',
-    threshold: 0.55,
-    badge: 'Room ambience active — tightened sensitivity',
-  },
-  {
     label: 'Television',
     threshold: 0.4,
     badge: 'TV / speaker audio detected — tightened sensitivity',
@@ -142,7 +137,7 @@ export const MAX_THRESHOLD_OFFSET = 0.2;
 export const LOW_MID_KNOCK_MIN_DB = 4.0;
 export const KNOCK_MIN_CREST_DB = 7.5;
 export const KNOCK_EXTRA_SNR_DB = 4;
-export const CLAP_MIN_CREST_DB = 9.0;
+export const CLAP_MIN_CREST_DB = 6.5;
 export const KNOCK_STRONG_SINGLE_MARGIN = 0.1;
 export const KNOCK_DOUBLE_PULSE_MIN_GAP_MS = 80;
 export const KNOCK_DOUBLE_PULSE_MAX_GAP_MS = 800;
@@ -153,7 +148,7 @@ export const KNOCK_SHARP_SINGLE_LOW_MID_MIN_DB = 6.0;
 export const CROSS_TRIGGER_REFRACTORY_MS = 400;
 export const MAX_CUSTOM_FINGERPRINTS = 8;
 
-const SUPPRESSION_BOOST = 0.1;
+const SUPPRESSION_BOOST = 0.08;
 const IGNORED_CLASS_BOOST = 0.18;
 const IGNORED_CLASS_SOFT_THRESHOLD = 0.28;
 const IGNORED_CLASS_TOP1_SUPPRESS_THRESHOLD = 0.4;
@@ -644,8 +639,12 @@ export class HybridFusionEngine {
         continue;
       }
 
+      const triggerMinSnr = def.isEmergency ? Math.max(5, minSnr - 2) : minSnr;
+      const triggerSnrPassed = dsp.effectiveSnrDb >= triggerMinSnr;
+
       const impulseSupport =
-        id !== 'clap_snap' || (dsp.crestFactorDb >= CLAP_MIN_CREST_DB && dsp.rmsSnrDb >= minSnr);
+        id !== 'clap_snap' ||
+        (dsp.crestFactorDb >= CLAP_MIN_CREST_DB && dsp.rmsSnrDb >= Math.max(4, minSnr - 3));
       const strongSingleThreshold =
         def.strongSingle !== undefined
           ? clampBuiltInThreshold(
@@ -658,7 +657,7 @@ export class HybridFusionEngine {
         dsp.tonalityDb >= def.minTonalityDb ||
         score >= strongSingleThreshold;
 
-      const frameHit = snrPassed && tonalSupport && impulseSupport && score >= effectiveThreshold;
+      const frameHit = triggerSnrPassed && tonalSupport && impulseSupport && score >= effectiveThreshold;
 
       let confirmed = frameHit;
       let hitCount = 0;
@@ -677,8 +676,8 @@ export class HybridFusionEngine {
         rawScore: score,
         effectiveThreshold,
         passed: confirmed,
-        reason: !snrPassed
-          ? `Below SNR gate (+${dsp.effectiveSnrDb.toFixed(0)} dB < +${minSnr} dB)`
+        reason: !triggerSnrPassed
+          ? `Below SNR gate (+${dsp.effectiveSnrDb.toFixed(0)} dB < +${triggerMinSnr} dB)`
           : !tonalSupport
             ? `Below tonality gate (${dsp.tonalityDb.toFixed(1)} dB < ${def.minTonalityDb} dB)`
             : !impulseSupport

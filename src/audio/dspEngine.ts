@@ -385,7 +385,7 @@ export function updateAdaptiveBaseline(
   alpha = 0.015,
 ): RoomBaseline {
   // Never adapt upward during sharp transients, tonal alerts, or clipping
-  if (frame.isClipping || frame.effectiveSnrDb > 7 || frame.crestFactorDb > 11) {
+  if (frame.isClipping || frame.effectiveSnrDb > 5 || frame.crestFactorDb > 11) {
     return baseline;
   }
 
@@ -601,6 +601,18 @@ export class DspWindowTracker {
 
   reset(): void {
     this.entries = [];
+  }
+
+  getPeakEffectiveSnrDb(nowMs: number, fallbackSnrDb: number): number {
+    this.prune(nowMs);
+    if (this.entries.length === 0) return fallbackSnrDb;
+    let max = fallbackSnrDb;
+    for (const entry of this.entries) {
+      if (entry.frame.effectiveSnrDb > max) {
+        max = entry.frame.effectiveSnrDb;
+      }
+    }
+    return max;
   }
 
   summarize(nowMs: number, fallbackFrame: DspFrameMetrics): DspWindowSummary {

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   BUILT_IN_TRIGGER_IDS,
   SENSITIVITY_MAX,
@@ -69,6 +69,7 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
   return (
     <Sheet open={open} onClose={onClose} title="Options and tuning" description="Adjust how HuliHoot listens and alerts you.">
       <RoomTuningSection snapshot={snapshot} actions={actions} />
+      <MicCheckSection open={open} snapshot={snapshot} actions={actions} />
 
       <section className="hoot-sheet-section">
         <fieldset className="hoot-fieldset">
@@ -338,6 +339,254 @@ function RoomTuningSection({ snapshot, actions }: { snapshot: HootSnapshot; acti
             disabled={active}
           >
             {active ? 'Tuning' : calibratedAtMs ? 'Tune again' : 'Tune to my room'}
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
+function MicCheckSection({
+  open,
+  snapshot,
+  actions,
+}: {
+  open: boolean;
+  snapshot: HootSnapshot;
+  actions: HootActions;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [playbackSource, setPlaybackSource] = useState<'model' | 'raw'>('model');
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+
+  const { active, progress, clip } = snapshot.micCheck;
+  const isReceiverOnly = snapshot.relay.role === 'receiver';
+  const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+
+  const stopPlayback = () => {
+    try {
+      sourceRef.current?.stop();
+    } catch {
+      // Already stopped
+    }
+    sourceRef.current = null;
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
+    setPlaying(false);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      stopPlayback();
+      if (snapshot.micCheck.clip || snapshot.micCheck.active) {
+        actions.clearMicCheck();
+      }
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      stopPlayback();
+    };
+  }, []);
+
+  const recordSample = async () => {
+    if (isReceiverOnly) return;
+    stopPlayback();
+    setFailed(false);
+    try {
+      await actions.startMicCheck();
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  const togglePlayback = () => {
+    if (playing) {
+      stopPlayback();
+      return;
+    }
+    if (!clip) return;
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+        : undefined;
+    if (!AudioCtx) return;
+
+    const samples =
+      playbackSource === 'model' && clip.appliedGain > 1.05 ? clip.modelSamples : clip.rawSamples;
+    if (samples.length === 0) return;
+
+    stopPlayback();
+    actions.muteForPlayback(clip.durationMs + 700);
+    const ctx = new AudioCtx();
+    audioCtxRef.current = ctx;
+    const buffer = ctx.createBuffer(1, samples.length, clip.sampleRate);
+    buffer.getChannelData(0).set(samples);
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    node.connect(ctx.destination);
+    node.onended = () => {
+      if (sourceRef.current === node) {
+        stopPlayback();
+      }
+    };
+    sourceRef.current = node;
+    setPlaying(true);
+    node.start();
+  };
+
+  const levelPercent = clip ? Math.min(100, Math.max(2, Math.round(clip.peakLevel * 100))) : 0;
+  const levelSummary = !clip
+    ? ''
+    : clip.isClipping
+      ? 'Very loud input — mic is clipping slightly'
+      : clip.peakLevel < 0.02
+        ? 'Very quiet input — check mic volume or move closer'
+        : 'Clear input level';
+
+  return (
+    <section className="hoot-sheet-section" aria-labelledby="hoot-mic-check-title">
+      <div>
+        <h3 id="hoot-mic-check-title" className="hoot-section-title">
+          Microphone check
+        </h3>
+        <p className="hoot-muted hoot-small m-0 mt-1">
+          Record a 3-second clip and play back the exact audio HuliHoot hears. Stays in memory only and clears when you close this panel.
+        </p>
+      </div>
+
+      {isReceiverOnly ? (
+        <div className="hoot-callout hoot-callout-notice flex flex-col gap-2">
+          <p className="hoot-small m-0">
+            Microphone is off in Receiver Only mode. Switch back to check what this device hears.
+          </p>
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-compact self-start"
+            onClick={() => actions.setRelayRole('both')}
+          >
+            Switch to Listen &amp; Alert
+          </button>
+        </div>
+      ) : (
+        <>
+          {active ? (
+            <div className="flex flex-col gap-2">
+              <div
+                className="hoot-meter"
+                role="progressbar"
+                aria-label="Microphone check recording progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <div className="hoot-meter-fill" style={{ transform: `scaleX(${percent / 100})` }} />
+              </div>
+              <p className="m-0 font-semibold" aria-live="polite">
+                Recording 3 seconds — make a sound to test
+              </p>
+            </div>
+          ) : null}
+
+          {clip ? (
+            <div className="hoot-callout flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 hoot-small">
+                  <span className="font-semibold">{levelSummary}</span>
+                  <span className="hoot-muted tabular-nums">
+                    {clip.appliedGain > 1.05 ? `Boosted ${clip.appliedGain.toFixed(1)}×` : 'Original level'}
+                  </span>
+                </div>
+                <div className="hoot-meter" aria-hidden="true">
+                  <div className="hoot-meter-fill" style={{ transform: `scaleX(${levelPercent / 100})` }} />
+                </div>
+              </div>
+
+              {clip.appliedGain > 1.05 ? (
+                <div className="hoot-segmented" role="group" aria-label="Playback audio source">
+                  <button
+                    type="button"
+                    className="hoot-segmented-btn"
+                    aria-pressed={playbackSource === 'model'}
+                    onClick={() => {
+                      stopPlayback();
+                      setPlaybackSource('model');
+                    }}
+                  >
+                    Boosted for detection
+                  </button>
+                  <button
+                    type="button"
+                    className="hoot-segmented-btn"
+                    aria-pressed={playbackSource === 'raw'}
+                    onClick={() => {
+                      stopPlayback();
+                      setPlaybackSource('raw');
+                    }}
+                  >
+                    Raw mic
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="hoot-btn hoot-btn-primary flex-1"
+                  onClick={togglePlayback}
+                >
+                  <HootIcon name={playing ? 'pause' : 'play'} size={18} />
+                  <span>{playing ? 'Stop' : 'Play back'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="hoot-btn"
+                  onClick={() => {
+                    stopPlayback();
+                    actions.clearMicCheck();
+                  }}
+                >
+                  <HootIcon name="trash" size={16} />
+                  <span>Clear</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="hoot-xs hoot-muted">What HuliHoot heard in this clip</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {clip.topCategories.length > 0 ? (
+                    clip.topCategories.map((cat) => (
+                      <span key={cat.categoryName} className="hoot-chip tabular-nums">
+                        {cat.categoryName} · {Math.round(cat.score * 100)}%
+                      </span>
+                    ))
+                  ) : (
+                    <span className="hoot-small hoot-muted">Quiet room</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {failed ? (
+            <p role="alert" className="hoot-error-text hoot-small m-0">
+              Could not record a microphone check. Check the microphone and try again.
+            </p>
+          ) : null}
+
+          <button
+            type="button"
+            className={`hoot-btn hoot-btn-block ${clip ? '' : 'hoot-btn-primary'}`}
+            onClick={recordSample}
+            disabled={active}
+          >
+            <HootIcon name="mic" size={18} />
+            <span>{active ? 'Recording' : clip ? 'Record again' : 'Record 3s check'}</span>
           </button>
         </>
       )}

@@ -27,6 +27,12 @@ const core = new AudioEngineCore({
   onTeachComplete(fingerprint) {
     workerScope.postMessage({ type: 'teachComplete', fingerprint });
   },
+  onMicCheckProgress(progress) {
+    workerScope.postMessage({ type: 'micCheckProgress', progress });
+  },
+  onMicCheckComplete(clip) {
+    workerScope.postMessage({ type: 'micCheckComplete', clip });
+  },
 });
 
 workerScope.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
@@ -69,6 +75,12 @@ workerScope.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       break;
     case 'cancelTeach':
       core.cancelTeach();
+      break;
+    case 'startMicCheck':
+      core.startMicCheck(msg.durationMs);
+      break;
+    case 'cancelMicCheck':
+      core.cancelMicCheck();
       break;
     case 'clearCustomSound':
       core.clearCustomSound();

@@ -90,6 +90,8 @@ describe('TuningSheet', () => {
     const html = renderToStaticMarkup(createElement(TuningSheet, { open: true, onClose: noop, snapshot: base, actions }));
     for (const text of [
       'Tune to my room',
+      'Microphone check',
+      'Record 3s check',
       'Quiet',
       'Fan or AC',
       'Loud room',

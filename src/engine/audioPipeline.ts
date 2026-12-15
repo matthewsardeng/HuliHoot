@@ -28,7 +28,16 @@ import type {
   TriggerId,
   YamnetFrame,
 } from '../audio/types';
-import { YamnetRunner, type YamnetInitInfo } from '../audio/yamnetRunner';
+import {
+  conditionYamnetBuffer,
+  resampleTo16k,
+  YAMNET_SAMPLE_RATE,
+  YamnetRunner,
+  type YamnetInitInfo,
+} from '../audio/yamnetRunner';
+import type { MicCheckClip } from '../contracts/hootContract';
+
+export const YAMNET_LIVE_HOP_MS = 150;
 
 export type YamnetLike = Pick<
   YamnetRunner,
@@ -48,6 +57,8 @@ export interface AudioCoreSink {
   onCalibrationComplete(baseline: RoomBaseline): void;
   onTeachProgress(progress: number): void;
   onTeachComplete(fingerprint: CustomFingerprint): void;
+  onMicCheckProgress?(progress: number): void;
+  onMicCheckComplete?(clip: MicCheckClip): void;
 }
 
 export type WorkerInboundMessage =
@@ -65,6 +76,8 @@ export type WorkerInboundMessage =
   | { type: 'cancelCalibration' }
   | { type: 'startTeach'; label: string; durationMs: number; icon?: string }
   | { type: 'cancelTeach' }
+  | { type: 'startMicCheck'; durationMs: number }
+  | { type: 'cancelMicCheck' }
   | { type: 'clearCustomSound' }
   | { type: 'removeCustomSound'; id: string }
   | { type: 'setCustomFingerprint'; fingerprint: CustomFingerprint | null }
@@ -98,6 +111,8 @@ export type WorkerOutboundMessage =
   | { type: 'calibrationComplete'; baseline: RoomBaseline }
   | { type: 'teachProgress'; progress: number }
   | { type: 'teachComplete'; fingerprint: CustomFingerprint }
+  | { type: 'micCheckProgress'; progress: number }
+  | { type: 'micCheckComplete'; clip: MicCheckClip }
   | { type: 'selfTestResult'; requestId: number; ok: true; summary: ModelSelfTestSummary }
   | { type: 'selfTestResult'; requestId: number; ok: false; error: string }
   | { type: 'evaluateClipResult'; requestId: number; ok: true; result: ModelSelfTestCaseResult }
@@ -113,6 +128,16 @@ interface CaptureBufferState {
 interface TeachBufferState extends CaptureBufferState {
   label: string;
   icon?: string;
+}
+
+interface MicCheckCaptureState {
+  startAtMs: number | null;
+  durationMs: number;
+  lastReportedProgress: number;
+  chunks16k: Float32Array[];
+  peakLevel: number;
+  isClipping: boolean;
+  peakSnrDb: number;
 }
 
 function upsertFingerprintList(
@@ -156,6 +181,7 @@ export class AudioEngineCore {
   private lastTelemetryEmitMs = -Infinity;
   private calibration: CaptureBufferState | null = null;
   private teach: TeachBufferState | null = null;
+  private micCheck: MicCheckCaptureState | null = null;
   private warmup: { startAtMs: number; frames: DspFrameMetrics[] } | null = null;
   private warmupChecked = false;
   private baselineIsAutoMeasured = false;
@@ -291,6 +317,80 @@ export class AudioEngineCore {
       return;
     }
 
+    if (this.micCheck) {
+      const check = this.micCheck;
+      if (check.startAtMs === null || timestampMs < check.startAtMs) {
+        check.startAtMs = timestampMs;
+      }
+      const chunk16k = resampleTo16k(samples, sampleRate);
+      // Copy so chunk buffers remain independent
+      check.chunks16k.push(new Float32Array(chunk16k));
+      if (dsp.peak > check.peakLevel) check.peakLevel = dsp.peak;
+      if (dsp.isClipping) check.isClipping = true;
+      if (dsp.effectiveSnrDb > check.peakSnrDb) check.peakSnrDb = dsp.effectiveSnrDb;
+
+      const elapsed = timestampMs - check.startAtMs;
+      const progress = Math.min(1, Math.max(0, elapsed / check.durationMs));
+      if (progress >= 1 || progress - check.lastReportedProgress >= 0.04) {
+        check.lastReportedProgress = progress;
+        this.sink.onMicCheckProgress?.(progress);
+      }
+      if (elapsed >= check.durationMs) {
+        let totalLen = 0;
+        for (const c of check.chunks16k) totalLen += c.length;
+        const rawSamples = new Float32Array(totalLen);
+        let offset = 0;
+        for (const c of check.chunks16k) {
+          rawSamples.set(c, offset);
+          offset += c.length;
+        }
+        const { samples: modelSamples, gain: appliedGain } = conditionYamnetBuffer(
+          rawSamples,
+          check.peakSnrDb,
+        );
+        let topCategories: Array<{ categoryName: string; score: number }> = [];
+        let matchedTriggerLabel: string | null = null;
+        if (this.yamnet.isReady() && rawSamples.length > 0) {
+          try {
+            const evalRes = evaluateAudioClipWithModel({
+              id: 'mic-check',
+              label: 'Mic check',
+              expectedOutcome: 'Mic check playback',
+              expectedTriggerId: null,
+              pcm: rawSamples,
+              sampleRate: YAMNET_SAMPLE_RATE,
+              yamnet: this.yamnet as YamnetRunner,
+              baseline: this.baseline,
+              customFingerprint: this.customFingerprints[0] ?? null,
+              enableAttention: true,
+            });
+            topCategories = evalRes.topCategories.slice(0, 3);
+            matchedTriggerLabel = evalRes.alert?.label ?? null;
+          } catch {
+            // Keep clip playable even if model eval fails
+          }
+        }
+        const clip: MicCheckClip = {
+          capturedAtMs: Date.now(),
+          durationMs: Math.round((rawSamples.length / YAMNET_SAMPLE_RATE) * 1000) || check.durationMs,
+          sampleRate: YAMNET_SAMPLE_RATE,
+          rawSamples,
+          modelSamples,
+          appliedGain: Number(appliedGain.toFixed(2)),
+          peakLevel: Number(check.peakLevel.toFixed(3)),
+          isClipping: check.isClipping,
+          topCategories,
+          matchedTriggerLabel,
+        };
+        this.micCheck = null;
+        this.resetProcessingBuffers();
+        this.fusion.activateSelfMute(timestampMs, 400);
+        this.sink.onMicCheckComplete?.(clip);
+      }
+      this.emitThrottledTelemetry(dsp, timestampMs);
+      return;
+    }
+
     const warmingUp = this.advanceWarmup(dsp, timestampMs);
 
     this.baseline = updateAdaptiveBaseline(this.baseline, dsp);
@@ -307,7 +407,14 @@ export class AudioEngineCore {
       this.lastDoublePulseAtMs = timestampMs;
     }
 
-    const yamnetFrame = this.yamnet.pushAndMaybeClassify(samples, sampleRate, timestampMs, 300);
+    const peakWindowSnr = this.dspWindow.getPeakEffectiveSnrDb(timestampMs, dsp.effectiveSnrDb);
+    const yamnetFrame = this.yamnet.pushAndMaybeClassify(
+      samples,
+      sampleRate,
+      timestampMs,
+      YAMNET_LIVE_HOP_MS,
+      peakWindowSnr,
+    );
     if (yamnetFrame) {
       const windowSummary = this.dspWindow.summarize(timestampMs, dsp);
       const dspDoublePulseDetected =
@@ -387,6 +494,7 @@ export class AudioEngineCore {
   resetSession(): void {
     this.calibration = null;
     this.teach = null;
+    this.micCheck = null;
     this.warmup = null;
     this.warmupChecked = false;
     this.lastYamnet = null;
@@ -398,6 +506,7 @@ export class AudioEngineCore {
 
   startCalibration(durationMs = 3000): void {
     this.teach = null;
+    this.micCheck = null;
     this.calibration = {
       startAtMs: null,
       durationMs,
@@ -412,6 +521,7 @@ export class AudioEngineCore {
 
   startTeach(label: string, durationMs = 2000, icon?: string): void {
     this.calibration = null;
+    this.micCheck = null;
     this.teach = {
       startAtMs: null,
       durationMs,
@@ -424,6 +534,24 @@ export class AudioEngineCore {
 
   cancelTeach(): void {
     this.teach = null;
+  }
+
+  startMicCheck(durationMs = 3000): void {
+    this.calibration = null;
+    this.teach = null;
+    this.micCheck = {
+      startAtMs: null,
+      durationMs,
+      lastReportedProgress: 0,
+      chunks16k: [],
+      peakLevel: 0,
+      isClipping: false,
+      peakSnrDb: 0,
+    };
+  }
+
+  cancelMicCheck(): void {
+    this.micCheck = null;
   }
 
   clearCustomSound(): void {
@@ -508,6 +636,7 @@ export class AudioEngineCore {
   dispose(): void {
     this.calibration = null;
     this.teach = null;
+    this.micCheck = null;
     this.yamnet.dispose();
   }
 }

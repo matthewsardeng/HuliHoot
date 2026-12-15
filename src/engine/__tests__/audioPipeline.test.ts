@@ -120,9 +120,9 @@ describe('AudioEngineCore automatic room warmup', () => {
       pushAndMaybeClassify: (_samples: Float32Array, _sr: number, timestampMs: number): YamnetFrame | null => {
         if (timestampMs !== 10_300 && timestampMs !== 10_600) return null;
         hop += 1;
-        // Hop 1 (early): Knock still building (0.40 < 0.48); Hop 2 (300ms later, still within 975ms): Knock reaches 0.49
-        // (passes corroborated >= 0.48, but stays below sharpSingle 0.52 and strongSingle 0.58)
-        const knockScore = hop === 1 ? 0.4 : 0.49;
+        // Hop 1 (early): Knock still building (0.36 < 0.40); Hop 2 (300ms later, still within 975ms): Knock reaches 0.42
+        // (passes corroborated >= 0.40, but stays below sharpSingle 0.44 and strongSingle 0.50)
+        const knockScore = hop === 1 ? 0.36 : 0.42;
         return {
           timestampMs,
           latencyMs: 2,
@@ -154,10 +154,10 @@ describe('AudioEngineCore automatic room warmup', () => {
     // Two sharp low-mid impulses spaced 200ms apart trigger double-pulse at t=10_200
     core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_000);
     core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_200);
-    // Hop 1 at 10_300 (Knock=0.40 < 0.48) does NOT trigger, and must NOT wipe double-pulse
+    // Hop 1 at 10_300 (Knock=0.36 < 0.40) does NOT trigger, and must NOT wipe double-pulse
     core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_300);
     expect(alerts).toEqual([]);
-    // Hop 2 at 10_600 (400ms after double-pulse, within 975ms window) with Knock=0.49 corroborates & fires!
+    // Hop 2 at 10_600 (400ms after double-pulse, within 975ms window) with Knock=0.42 corroborates & fires!
     core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_600);
     expect(alerts).toEqual(['knock']);
   });
@@ -182,8 +182,8 @@ describe('AudioEngineCore automatic room warmup', () => {
         return {
           timestampMs,
           latencyMs: 2,
-          topCategories: [{ categoryName: 'Knock', score: 0.49 }],
-          scoresByLabel: { Knock: 0.49 },
+          topCategories: [{ categoryName: 'Knock', score: 0.42 }],
+          scoresByLabel: { Knock: 0.42 },
         };
       },
       classifyChunks: () => [],
@@ -212,5 +212,43 @@ describe('AudioEngineCore automatic room warmup', () => {
     core.processPcm(knockPulseChunk(), SAMPLE_RATE, 10_090);
     core.processPcm(new Float32Array(DSP_FFT_SIZE), SAMPLE_RATE, 10_300);
     expect(alerts).toEqual(['knock']);
+  });
+
+  it('captures a 16 kHz RAM-only mic check clip with boosted model samples and progress', () => {
+    const progressValues: number[] = [];
+    let capturedClip: {
+      sampleRate: number;
+      rawSamples: Float32Array;
+      modelSamples: Float32Array;
+      appliedGain: number;
+    } | null = null;
+
+    const core = new AudioEngineCore(
+      {
+        onTelemetry: () => {},
+        onCalibrationProgress: () => {},
+        onCalibrationComplete: () => {},
+        onTeachProgress: () => {},
+        onTeachComplete: () => {},
+        onMicCheckProgress: (p) => progressValues.push(p),
+        onMicCheckComplete: (clip) => {
+          capturedClip = clip;
+        },
+      },
+      {
+        yamnet: fakeYamnet('Clapping'),
+        initialBaseline: { ...createDefaultBaseline(-75), calibratedAtMs: 1_700_000_000_000 },
+      },
+    );
+
+    core.startMicCheck(500);
+    feed(core, 10_000, 10_550, 0.03);
+
+    expect(progressValues.length).toBeGreaterThan(2);
+    expect(capturedClip).not.toBeNull();
+    expect(capturedClip!.sampleRate).toBe(16000);
+    expect(capturedClip!.rawSamples.length).toBeGreaterThan(4000);
+    expect(capturedClip!.modelSamples.length).toBe(capturedClip!.rawSamples.length);
+    expect(capturedClip!.appliedGain).toBeGreaterThan(1);
   });
 });

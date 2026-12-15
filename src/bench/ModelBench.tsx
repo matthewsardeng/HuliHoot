@@ -172,6 +172,11 @@ const FALLBACK_MONITOR_STATE: SoundMonitorState = {
     label: '',
     lastResult: null,
   },
+  micCheck: {
+    active: false,
+    progress: 0,
+    clip: null,
+  },
   liveDsp: null,
   liveYamnet: null,
   liveDecision: null,

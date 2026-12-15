@@ -350,6 +350,27 @@ export interface TeachState {
   lastResult: CustomFingerprint | null;
 }
 
+export interface MicCheckClip {
+  capturedAtMs: number;
+  durationMs: number;
+  sampleRate: number;
+  /** Exact 16 kHz mono PCM captured from the live mic (volatile RAM only) */
+  rawSamples: Float32Array;
+  /** Gain-conditioned 16 kHz mono PCM fed to the detector (volatile RAM only) */
+  modelSamples: Float32Array;
+  appliedGain: number;
+  peakLevel: number;
+  isClipping: boolean;
+  topCategories: YamnetCategoryScore[];
+  matchedTriggerLabel: string | null;
+}
+
+export interface MicCheckState {
+  active: boolean;
+  progress: number;
+  clip: MicCheckClip | null;
+}
+
 export interface TelemetrySnapshot {
   rmsDb: number;
   floorRmsDb: number;
@@ -399,6 +420,7 @@ export interface HootSnapshot {
   customFingerprint: CustomFingerprint | null;
   calibration: CalibrationState;
   teach: TeachState;
+  micCheck: MicCheckState;
   telemetry: TelemetrySnapshot;
   activeAlerts: AlertEvent[];
   /** Legacy compatibility alias for activeAlerts[0] ?? null */
@@ -421,6 +443,9 @@ export interface HootActions {
   arm(): Promise<void>;
   disarm(): void;
   calibrateRoom(): Promise<void>;
+  startMicCheck(): Promise<void>;
+  clearMicCheck(): void;
+  muteForPlayback(durationMs: number): void;
   startTeachSound(label: string, icon?: string): Promise<void>;
   deleteCustomSound(id: string): Promise<void>;
   renameCustomSound(id: string, label: string, icon?: string): Promise<void>;

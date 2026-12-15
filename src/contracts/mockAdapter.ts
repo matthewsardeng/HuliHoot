@@ -77,6 +77,11 @@ function createInitialSnapshot(): HootSnapshot {
       label: '',
       lastResult: null,
     },
+    micCheck: {
+      active: false,
+      progress: 0,
+      clip: null,
+    },
     telemetry: {
       rmsDb: -58.4,
       floorRmsDb: -58.4,
@@ -159,6 +164,7 @@ export class MockHootAdapter implements HootController {
         wakeLockActive: this.snapshot.preventSleep && paired,
         calibration: { ...this.snapshot.calibration, active: false, progress: 0 },
         teach: { ...this.snapshot.teach, active: false, progress: 0 },
+        micCheck: { active: false, progress: 0, clip: null },
         telemetry: { ...this.snapshot.telemetry, snrDb: 0, levelNormalized: 0.04 },
       });
     },
@@ -185,6 +191,63 @@ export class MockHootAdapter implements HootController {
           status: step === 10 ? 'listening' : 'calibrating',
         });
       }
+    },
+
+    startMicCheck: async () => {
+      if (this.snapshot.status === 'idle') {
+        await this.actions.arm();
+      }
+      this.patch({
+        micCheck: { active: true, progress: 0, clip: null },
+      });
+      for (let step = 1; step <= 6; step += 1) {
+        await this.delay(180);
+        if (!this.snapshot.micCheck.active) return;
+        if (step === 6) {
+          const sampleRate = 16000;
+          const len = sampleRate * 3;
+          const rawSamples = new Float32Array(len);
+          for (let i = 0; i < len; i++) {
+            const t = i / sampleRate;
+            const env = t < 0.3 ? Math.sin((Math.PI * t) / 0.3) : 0;
+            rawSamples[i] = Math.sin(2 * Math.PI * 520 * t) * env * 0.12;
+          }
+          const modelSamples = new Float32Array(len);
+          for (let i = 0; i < len; i++) modelSamples[i] = rawSamples[i] * 3.5;
+          this.patch({
+            micCheck: {
+              active: false,
+              progress: 1,
+              clip: {
+                capturedAtMs: Date.now(),
+                durationMs: 3000,
+                sampleRate,
+                rawSamples,
+                modelSamples,
+                appliedGain: 3.5,
+                peakLevel: 0.12,
+                isClipping: false,
+                topCategories: [{ categoryName: 'Clapping', score: 0.78 }],
+                matchedTriggerLabel: 'Clap & Finger Snap',
+              },
+            },
+          });
+        } else {
+          this.patch({
+            micCheck: { active: true, progress: step / 6, clip: null },
+          });
+        }
+      }
+    },
+
+    clearMicCheck: () => {
+      this.patch({
+        micCheck: { active: false, progress: 0, clip: null },
+      });
+    },
+
+    muteForPlayback: () => {
+      // No-op in mock preview
     },
 
     startTeachSound: async (label: string, icon?: string) => {
