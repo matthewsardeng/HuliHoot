@@ -8,13 +8,13 @@ HuliHoot runs 100% locally in the browser by default in offline Guest Mode with 
 - **MediaPipe Tasks Audio (`@mediapipe/tasks-audio` + `public/models/audio_wasm_*`)**: WebAssembly inference runtime published by Google MediaPipe under the **Apache License 2.0**.
 
 ## Application Frameworks & Tooling
-- **React & React DOM** — MIT License
-- **Vite & `@vitejs/plugin-react`** — MIT License
-- **Tailwind CSS v4** — MIT License
-- **`vite-plugin-pwa` / Google Workbox** — MIT License
-- **Solar Icons (`@iconify-json/solar`)** — Creative Commons Attribution 4.0 International (CC BY 4.0); curated offline SVG subset compiled into `src/ui/icons/iconRegistry.ts`
-- **Lucide Icons (`lucide-react`)** — ISC License
-- **QRCode (`qrcode`)** — MIT License
-- **jsQR (`jsqr`)** — Apache License 2.0
-- **Supabase JS (`@supabase/supabase-js`)** — MIT License
-- **Vitest** — MIT License
+- **React & React DOM**: MIT License
+- **Vite & `@vitejs/plugin-react`**: MIT License
+- **Tailwind CSS v4**: MIT License
+- **`vite-plugin-pwa` / Google Workbox**: MIT License
+- **Solar Icons (`@iconify-json/solar`)**: Creative Commons Attribution 4.0 International (CC BY 4.0); curated offline SVG subset compiled into `src/ui/icons/iconRegistry.ts`
+- **Lucide Icons (`lucide-react`)**: ISC License
+- **QRCode (`qrcode`)**: MIT License
+- **jsQR (`jsqr`)**: Apache License 2.0
+- **Supabase JS (`@supabase/supabase-js`)**: MIT License
+- **Vitest**: MIT License

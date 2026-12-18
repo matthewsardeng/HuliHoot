@@ -1407,6 +1407,43 @@ export class LiveHootAdapter implements HootController {
       this.accountSync.clearNotice();
       this.syncAccountSnapshot();
     },
+
+    resetPreferences: async () => {
+      if (this.disposed) return;
+      const defaults = createDefaultLocalPreferences();
+      this.monitor.setPreset(defaults.presetId);
+      for (const [id, enabled] of Object.entries(defaults.enabledTriggers)) {
+        this.monitor.setTriggerEnabled(id as TriggerId, enabled);
+      }
+      this.monitor.resetSensitivity();
+      this.monitor.setIgnoredYamnetClasses([]);
+      this.monitor.setAddedLibrarySounds([]);
+      this.delivery = { ...defaults.delivery };
+      this.deliveryOverrides = { categories: {}, triggers: {} };
+      this.profiles = defaults.profiles.map((p) => ({ ...p }));
+      this.activeProfileId = defaults.activeProfileId;
+      this.accentColor = defaults.accentColor;
+      this.historyLimit = defaults.historyLimit;
+      this.preventSleep = defaults.preventSleep;
+      this.syncWakeLock();
+      this.rebuildAndEmitImmediate();
+      const saved = await this.db.savePreferences({
+        presetId: defaults.presetId,
+        outputMode: defaults.outputMode,
+        enabledTriggers: { ...defaults.enabledTriggers },
+        sensitivityOffsets: {},
+        delivery: { ...defaults.delivery },
+        deliveryOverrides: { categories: {}, triggers: {} },
+        profiles: this.profiles,
+        activeProfileId: defaults.activeProfileId,
+        ignoredYamnetClasses: [],
+        addedLibrarySounds: [],
+        accentColor: defaults.accentColor,
+        historyLimit: defaults.historyLimit,
+        preventSleep: defaults.preventSleep,
+      });
+      void this.accountSync.syncPreferences(saved);
+    },
   };
 
   dispose(): void {

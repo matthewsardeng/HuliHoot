@@ -27,7 +27,7 @@ export default defineConfig({
       ],
       manifest: {
         id: '/',
-        name: `${BRAND.name} — Sound Awareness`,
+        name: `${BRAND.name}: Sound Awareness`,
         short_name: BRAND.shortName,
         description: BRAND.description,
         theme_color: BRAND.themeColor,

@@ -699,7 +699,7 @@ export class AlertDispatcher {
       return false;
     }
     const baseOptions: ExtendedNotificationOptions = {
-      body: 'Watching the room — tap to return',
+      body: 'Watching the room. Tap to return.',
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
       tag: LISTENING_NOTIFICATION_TAG,

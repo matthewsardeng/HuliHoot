@@ -16,6 +16,22 @@
   pointer-events: none;
 }
 
+.hoot-sheet-modal {
+  align-items: center;
+  padding: var(--space-4);
+}
+
+.hoot-sheet-modal .hoot-sheet-panel {
+  max-width: 500px;
+  border-block-end: 1px solid var(--hairline);
+  border-radius: var(--radius-sheet);
+}
+
+.hoot-sheet-modal[data-phase='entering'] .hoot-sheet-panel,
+.hoot-sheet-modal[data-phase='closing'] .hoot-sheet-panel {
+  transform: translate3d(0, 12px, 0) scale(0.98);
+}
+
 .hoot-sheet-backdrop {
   position: fixed;
   inset: 0;

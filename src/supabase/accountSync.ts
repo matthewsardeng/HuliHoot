@@ -762,7 +762,7 @@ export class AccountSync {
     return JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        note: 'Metadata only — no raw audio is ever recorded or stored.',
+        note: 'Metadata only: no raw audio is ever recorded or stored.',
         account: {
           status: this.state.status,
           email: this.state.email,

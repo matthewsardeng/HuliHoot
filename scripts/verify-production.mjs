@@ -518,7 +518,50 @@ try {
   });
   await cdp.send('Page.navigate', { url: PREVIEW_URL });
   await pollUntil(() => cdp.evalJson(`Boolean(document.querySelector('#hoot-listen-title'))`), 10_000, 100, '#hoot-listen-title');
-  await sleep(200);
+  await sleep(250);
+
+  // Verify first-time Concept Preview modal opens, persists dismissal, and User Guide opens cleanly
+  const previewModalVisible = await cdp.evalJson(
+    `Boolean(document.querySelector('[data-testid="preview-continue-btn"]'))`,
+  );
+  if (!previewModalVisible) {
+    throw new Error('Expected first-time Concept Preview modal to appear on fresh visit');
+  }
+  await cdp.evalJson(`document.querySelector('[data-testid="preview-continue-btn"]')?.click()`);
+  await pollUntil(
+    () => cdp.evalJson(`!document.querySelector('.hoot-sheet[role="dialog"]')`),
+    5_000,
+    80,
+    'preview modal close',
+  );
+  const previewPersisted = await cdp.evalJson(
+    `window.localStorage.getItem('hoot.previewNoticeSeen.v1') === 'true'`,
+  );
+  if (!previewPersisted) {
+    throw new Error('Expected hoot.previewNoticeSeen.v1 to persist after dismissing preview modal');
+  }
+
+  await cdp.evalJson(`document.querySelector('button[aria-label="User guide"]')?.click()`);
+  await pollUntil(
+    () => cdp.evalJson(`Boolean(document.querySelector('.hoot-sheet[role="dialog"]')?.textContent?.includes('Quick start'))`),
+    5_000,
+    80,
+    'user guide open',
+  );
+  await cdp.evalJson(`document.querySelector('.hoot-sheet[role="dialog"] button[aria-label="Close"]')?.click()`);
+  await pollUntil(
+    () => cdp.evalJson(`!document.querySelector('.hoot-sheet[role="dialog"]')`),
+    5_000,
+    80,
+    'user guide close',
+  );
+  const hasFooterGithub = await cdp.evalJson(
+    `Boolean(document.querySelector('footer a[href="https://github.com/matthewsardeng/HuliHoot"]'))`,
+  );
+  if (!hasFooterGithub) {
+    throw new Error('Expected GitHub repository link in footer');
+  }
+  await sleep(150);
 
   const desktopOverflow = await getHorizontalOverflow(cdp);
   const initialThemeColor = await cdp.evalJson(`document.querySelector('meta#hoot-theme-color')?.getAttribute('content') || ''`);
@@ -913,8 +956,18 @@ try {
   screenshots.push(await capturePng(cdp, 'desktop-1280-pair-sheet.png'));
   await closeOpenSheet(cdp);
 
-  // Open Legal sheet from footer
-  await openSheetBySelector(cdp, 'footer nav button', 'Legal (Terms)');
+  // Open Legal sheet from footer (Terms button)
+  await cdp.evalJson(`(() => {
+    const btn = Array.from(document.querySelectorAll('footer nav button')).find((b) => (b.textContent || '').trim() === 'Terms');
+    btn?.click();
+  })()`);
+  await pollUntil(
+    () => cdp.evalJson(`Boolean(document.querySelector('.hoot-sheet[role="dialog"]'))`),
+    5_000,
+    80,
+    'Legal (Terms) sheet open',
+  );
+  await sleep(160);
   const legalSlop = await runAntiSlopAudit(cdp, 'legal-sheet');
   antiSlopViolations.push(...legalSlop.gradientHits, ...legalSlop.capsHits);
 
@@ -1416,7 +1469,7 @@ try {
 
   console.log('\n[verify:prod] Production Verification Summary:');
   for (const c of checks) {
-    console.log(`  [${c.passed ? 'PASS' : 'FAIL'}] Check ${c.id}: ${c.name} — ${c.detail}`);
+    console.log(`  [${c.passed ? 'PASS' : 'FAIL'}] Check ${c.id}: ${c.name}: ${c.detail}`);
   }
   console.log('\n[verify:prod] Saved Proof Screenshots:');
   for (const shot of screenshots) {

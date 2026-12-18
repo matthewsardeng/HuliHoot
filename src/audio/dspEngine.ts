@@ -50,7 +50,7 @@ export function highPassFilter(
 const hannCache = new Map<number, Float32Array>();
 /** Precomputed 32-band bin edge cache keyed by sampleRate:fftSize. */
 const bandEdgeCache = new Map<string, Int32Array>();
-/** Precomputed low-mid (120–900 Hz) and high-frequency (2.5–8 kHz) band index lists keyed by sampleRate. */
+/** Precomputed low-mid (120-900 Hz) and high-frequency (2.5-8 kHz) band index lists keyed by sampleRate. */
 const spectralTiltBandCache = new Map<
   number,
   { lowMidBands: number[]; highFreqBands: number[] }
@@ -334,7 +334,7 @@ export function analyzePcmFrame(
 }
 
 /**
- * Computes a robust 3-second room baseline using the 70th percentile per band
+ * Computes a stable 3-second room baseline using the 70th percentile per band
  * so brief coughs/clicks during calibration don't poison the noise floor, while
  * steady AC/fan hum is fully captured.
  */
@@ -424,7 +424,7 @@ export function updateAdaptiveBaseline(
 
 /**
  * Converts a frame's 32-band energies minus room baseline into an L2-normalized
- * excess energy vector (irreversible — cannot reconstruct raw audio).
+ * excess energy vector (irreversible; cannot reconstruct raw audio).
  */
 export function computeExcessBandVector(
   bandDb: Float32Array,
@@ -471,7 +471,7 @@ export function extractCustomFingerprint(
       peakSnrDb: 0,
       activeFrameCount: 0,
       quality: 'too_short',
-      qualityMessage: 'Recording too short — hold steady for the full 2 seconds.',
+      qualityMessage: 'Recording too short. Hold steady for the full 2 seconds.',
     };
   }
 
@@ -491,7 +491,7 @@ export function extractCustomFingerprint(
       peakSnrDb,
       activeFrameCount: 0,
       quality: 'too_quiet',
-      qualityMessage: 'Too quiet above room floor — repeat the sound closer to the mic.',
+      qualityMessage: 'Too quiet above room floor. Repeat the sound closer to the mic.',
     };
   }
 
@@ -534,7 +534,7 @@ export function extractCustomFingerprint(
     activeFrameCount: activeFrames.length,
     quality: isTooNoisy ? 'too_noisy' : 'good',
     qualityMessage: isTooNoisy
-      ? 'Background noise too broad — calibrate room first or try a more distinct sound.'
+      ? 'Background noise too broad. Calibrate room first or try a more distinct sound.'
       : `Clear sound captured (+${peakSnrDb.toFixed(0)} dB above floor).`,
   };
 }

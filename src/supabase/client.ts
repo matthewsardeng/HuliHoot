@@ -27,11 +27,6 @@ export interface SupabaseEnvConfig {
   anonKey: string;
 }
 
-export interface DemoAccountConfig {
-  email: string;
-  password: string;
-}
-
 export interface AuthSessionUser {
   id: string;
   email: string | null;
@@ -200,16 +195,6 @@ export function readSupabaseEnvConfig(
 
 export function isSupabaseConfigured(env?: Record<string, string | undefined>): boolean {
   return readSupabaseEnvConfig(env) !== null;
-}
-
-export function readDemoAccountConfig(
-  env?: Record<string, string | undefined>,
-): DemoAccountConfig | null {
-  const source = env ?? (import.meta.env as Record<string, string | undefined>);
-  const email = (source.VITE_DEMO_EMAIL ?? '').trim();
-  const password = (source.VITE_DEMO_PASSWORD ?? '').trim();
-  if (!email || !email.includes('@') || !password) return null;
-  return { email, password };
 }
 
 export function formatSupabaseError(raw: string, context: 'auth' | 'sync' = 'auth'): string {

@@ -41,7 +41,7 @@ export const TERMS_SECTIONS: LegalSection[] = [
     id: 'what-hoot-is',
     title: 'What HuliHoot is',
     paragraphs: [
-      'HuliHoot is a personal assistive sound awareness web application designed to help you notice everyday room sounds—such as knocks, doorbells, appliance beeps, alarms, and custom sounds you teach it—using on-device audio classification in your browser.',
+      'HuliHoot is a personal assistive sound awareness web application designed to help you notice everyday room sounds (such as knocks, doorbells, appliance beeps, alarms, and custom sounds you teach it) using on-device audio classification in your browser.',
       'By using HuliHoot, you agree to these Terms of Use and our Data Privacy notice below.',
     ],
   },
@@ -118,7 +118,7 @@ export const PRIVACY_SECTIONS: LegalSection[] = [
       'Account email address used for authentication.',
       'Preferences JSON (alert delivery channels, room profiles, sensitivity offsets, ignored classes, theme accent, and retention settings).',
       'Alert history metadata (timestamps, category and trigger labels, confidence scores, SNR values, and false-alarm flags).',
-      'Irreversible 32-band spectral vectors for custom sounds you teach HuliHoot—mathematical summaries that cannot be reversed back into playable audio.',
+      'Irreversible 32-band spectral vectors for custom sounds you teach HuliHoot (mathematical summaries that cannot be reversed back into playable audio).',
     ],
   },
   {
@@ -201,7 +201,7 @@ export const PRIVACY_DATA_MATRIX: PrivacyDataMatrixRow[] = [
 ];
 
 export const SAFETY_CHECKLIST: string[] = [
-  'Keep certified smoke, fire, carbon monoxide, and medical alarms installed—HuliHoot is an assistive supplement, not a replacement.',
+  'Keep certified smoke, fire, carbon monoxide, and medical alarms installed. HuliHoot is an assistive supplement, not a replacement.',
   'Test your chosen alert channels (screen flash, vibration, notification, or chime) in your actual room before relying on them.',
   'Check that your browser microphone permission is allowed and your device stays plugged in during long listening sessions.',
   'Place your device microphone away from direct fan drafts or speaker feedback so important sounds stand out clearly.',

@@ -815,7 +815,16 @@ describe('LiveHootAdapter', () => {
   });
 
   it('syncs Got it and Clear all silently between paired devices while keeping auto-dismiss local-only', async () => {
-    vi.useFakeTimers();
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const waitForCondition = async (check: () => boolean) => {
+      for (let i = 0; i < 200; i += 1) {
+        if (check()) return;
+        await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+      }
+    };
     const channels = new Map<
       string,
       Map<
@@ -910,7 +919,6 @@ describe('LiveHootAdapter', () => {
         initialRole: 'both',
         initialDeviceName: 'Hallway Phone',
         transportFactory: makeTransportFactory() as never,
-        forceFallbackCrypto: true,
       }),
       autoInitModel: false,
       windowTarget: null,
@@ -937,7 +945,6 @@ describe('LiveHootAdapter', () => {
         initialRole: 'receiver',
         initialDeviceName: 'Desk PC',
         transportFactory: makeTransportFactory() as never,
-        forceFallbackCrypto: true,
       }),
       autoInitModel: false,
       windowTarget: null,
@@ -953,7 +960,7 @@ describe('LiveHootAdapter', () => {
 
     // 1) Alert fires on phone -> arrives on PC
     phoneAdapter.actions.triggerSimulatedAlert('knock');
-    await vi.advanceTimersByTimeAsync(20);
+    await waitForCondition(() => pcAdapter.getSnapshot().activeAlerts.length === 1);
     expect(phoneAdapter.getSnapshot().activeAlerts).toHaveLength(1);
     expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(1);
     const alert1Id = phoneAdapter.getSnapshot().activeAlerts[0].id;
@@ -966,12 +973,12 @@ describe('LiveHootAdapter', () => {
 
     // 3) Second alert fires on phone -> PC taps "Got it" -> clears BOTH PC and phone + phone OS notif
     phoneAdapter.actions.triggerSimulatedAlert('doorbell');
-    await vi.advanceTimersByTimeAsync(20);
+    await waitForCondition(() => pcAdapter.getSnapshot().activeAlerts.length === 2);
     const alert2Id = phoneAdapter.getSnapshot().activeAlerts[0].id;
     expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(2);
 
     pcAdapter.actions.dismissAlert(alert2Id);
-    await vi.advanceTimersByTimeAsync(20);
+    await waitForCondition(() => phoneAdapter.getSnapshot().activeAlerts.length === 0);
     expect(phoneAdapter.getSnapshot().activeAlerts).toHaveLength(0);
     expect(phoneClosedTags).toContain(`hoot-${alert2Id}`);
     expect(pcClosedTags).toContain(`hoot-${alert2Id}`);
@@ -979,7 +986,7 @@ describe('LiveHootAdapter', () => {
 
     // 4) Phone taps "Clear all" -> clears remaining alert on PC too
     phoneAdapter.actions.dismissAllAlerts();
-    await vi.advanceTimersByTimeAsync(20);
+    await waitForCondition(() => pcAdapter.getSnapshot().activeAlerts.length === 0);
     expect(pcAdapter.getSnapshot().activeAlerts).toHaveLength(0);
     expect(pcClosedTags).toContain('');
 
@@ -1101,6 +1108,41 @@ describe('LiveHootAdapter', () => {
     swNotify.mockClear();
     expect(await adapter.actions.sendTestSystemNotification()).toBe(true);
     expect(swNotify).toHaveBeenCalledTimes(1);
+
+    adapter.dispose();
+  });
+
+  it('restores default preferences via resetPreferences and persists them to HootDb', async () => {
+    const db = new HootDb({ indexedDB: null });
+    const adapter = new LiveHootAdapter({
+      monitor: createSilentSoundMonitor().monitor,
+      db,
+      dispatcher: new AlertDispatcher({
+        env: { document: null, NotificationCtor: null, vibrate: null },
+      }),
+      accountSync: new AccountSync({ gateway: null }),
+      autoInitModel: false,
+      windowTarget: null,
+      navigatorTarget: null,
+    });
+    await adapter.whenHydrated();
+
+    adapter.actions.setPreset('noisy_cafe');
+    adapter.actions.setAccentColor('indigo');
+    adapter.actions.setHistoryLimit(50);
+    adapter.actions.setPreventSleep(false);
+    adapter.actions.setSensitivityOffset('knock', 0.15);
+    adapter.actions.addIgnoredYamnetClass('Music');
+
+    await adapter.actions.resetPreferences();
+    const snap = adapter.getSnapshot();
+    expect(snap.presetId).toBe('quiet');
+    expect(snap.accentColor).toBe('amber');
+    expect(snap.historyLimit).toBe(200);
+    expect(snap.preventSleep).toBe(true);
+    expect(snap.sensitivityOffsets.knock).toBe(0);
+    expect(snap.ignoredYamnetClasses).toEqual([]);
+    expect(snap.activeProfileId).toBe('everyday');
 
     adapter.dispose();
   });

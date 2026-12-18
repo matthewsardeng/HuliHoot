@@ -7,7 +7,7 @@ import {
   type HootSnapshot,
   type RelayPeer,
 } from '../../contracts';
-import { STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
+import { PRESET_COPY, STATUS_COPY, formatTime, getIconForTrigger, triggerLabel } from '../copy';
 import { HootIcon } from '../icons/HootIcon';
 import { useHootTelemetry } from '../useHoot';
 import { SnoozeControl } from './SnoozeControl';
@@ -139,10 +139,10 @@ export function ListenInstrument({
       heroDetail = 'Alerts from your paired device will appear here.';
     } else if (relay.peers.length > 0) {
       heroTitle = 'Ready for alerts';
-      heroDetail = `Connected to ${formatPeerNames(relay.peers)} — not listening yet.`;
+      heroDetail = `Connected to ${formatPeerNames(relay.peers)} (not listening yet).`;
     } else {
       heroTitle = 'Waiting for listener';
-      heroDetail = `${relay.roomCode ? `Room ${relay.roomCode}` : 'Paired room'} — open HuliHoot on your listening device.`;
+      heroDetail = `${relay.roomCode ? `Room ${relay.roomCode}` : 'Paired room'}: open HuliHoot on your listening device.`;
     }
   } else if (status === 'listening') {
     if (relay.peers.length > 0) {
@@ -154,16 +154,26 @@ export function ListenInstrument({
         heroDetail = `Listening here and relaying to ${formatPeerNames(relay.peers)}.`;
       }
     } else if (isRelayConnected && relay.roomCode) {
-      heroDetail = `Room ${relay.roomCode} ready — waiting for paired device.`;
+      heroDetail = `Room ${relay.roomCode} ready. Waiting for paired device.`;
     }
   } else if (status === 'idle') {
     if (peerIsListening) {
       const names = formatPeerNames(listeningPeers);
-      heroDetail = `${names} ${listeningPeers.length === 1 ? 'is' : 'are'} listening — alerts will reach this device.`;
+      heroDetail = `${names} ${listeningPeers.length === 1 ? 'is' : 'are'} listening. Alerts will reach this device.`;
     } else if (relay.peers.length > 0) {
       heroDetail = `Paired with ${formatPeerNames(relay.peers)}. Turn on listening to relay alerts.`;
     }
   }
+
+  const activeProfile =
+    snapshot.profiles.find((p) => p.id === snapshot.activeProfileId) ?? snapshot.profiles[0];
+  const enabledSoundCount = Object.values(snapshot.enabledTriggers).filter(Boolean).length;
+  const presetLabel = PRESET_COPY[snapshot.presetId]?.label ?? 'Quiet';
+  const micApiUnavailable =
+    typeof window !== 'undefined' &&
+    (!window.isSecureContext ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia);
 
   const stackedAlerts: AlertEvent[] =
     activeAlerts && activeAlerts.length > 0
@@ -195,8 +205,25 @@ export function ListenInstrument({
               <span aria-live="polite">{heroTitle}</span>
             </h2>
             <p className="hoot-muted m-0 mt-1.5">{heroDetail}</p>
+            <p className="hoot-readiness-strip m-0 mt-2 tabular-nums">
+              <span>{activeProfile?.name ?? 'Everyday'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{enabledSoundCount} {enabledSoundCount === 1 ? 'sound' : 'sounds'} active</span>
+              <span aria-hidden="true">·</span>
+              <span>{presetLabel} room</span>
+            </p>
           </div>
         </div>
+
+        {!isReceiverOnly && micApiUnavailable ? (
+          <div role="status" className="hoot-callout hoot-callout-notice">
+            <p className="hoot-small font-semibold m-0">Microphone capture requires HTTPS</p>
+            <p className="hoot-muted hoot-small m-0 mt-1">
+              Open HuliHoot over HTTPS (or localhost) in a modern browser so microphone listening and encrypted pairing
+              can run.
+            </p>
+          </div>
+        ) : null}
 
         {isReceiverOnly ? (
           <SoundWaveBars

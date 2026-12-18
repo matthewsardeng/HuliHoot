@@ -10,6 +10,7 @@ interface TopBarProps {
   onOpenPair: () => void;
   onOpenStandby: () => void;
   onOpenTuning: () => void;
+  onOpenGuide?: () => void;
   onOpenAccount: () => void;
 }
 
@@ -21,6 +22,7 @@ export function TopBar({
   onOpenPair,
   onOpenStandby,
   onOpenTuning,
+  onOpenGuide,
   onOpenAccount,
 }: TopBarProps) {
   const nextTheme: ThemeMode = theme === 'light' ? 'dark' : 'light';
@@ -70,6 +72,15 @@ export function TopBar({
           title="Options and room tuning"
         >
           <HootIcon name="sliders" size={21} jiggle />
+        </button>
+        <button
+          type="button"
+          className="hoot-icon-btn"
+          onClick={onOpenGuide}
+          aria-label="User guide"
+          title="User guide"
+        >
+          <HootIcon name="help" size={21} jiggle />
         </button>
         <button
           type="button"

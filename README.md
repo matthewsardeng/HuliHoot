@@ -1,16 +1,58 @@
-# HuliHoot
+<p align="center">
+  <img src="./docs/media/hulihoot-banner.png" alt="HuliHoot: Visual and vibration alerts for everyday sounds in your browser, completely private and offline" width="100%" />
+</p>
 
-Offline-first, privacy-preserving visual sound awareness PWA for desktop and mobile. Built with React, TypeScript, Vite, Tailwind CSS, on-device WebAssembly MediaPipe YAMNet, and deterministic 32-band DSP calibration.
+<p align="center">
+  <a href="https://hulihoot.vercel.app">Try HuliHoot</a> |
+  <a href="./docs/USER_GUIDE.md">User Guide</a> |
+  <a href="./supabase/README.md">Optional Cloud Setup</a> |
+  <a href="./NOTICE.md">Third-Party Notices</a>
+</p>
 
-## Quick Start
+> **Concept Preview:** HuliHoot is an early prototype built to show how private sound awareness can work directly in a browser, and to serve as a starting point for a fuller future project. Detection is not 100% accurate and depends on your microphone, distance, and room noise. HuliHoot is an everyday helper only and does not replace a certified smoke, fire, or carbon monoxide alarm.
+
+## Preview
+
+<p align="center">
+  <img src="./docs/media/hulihoot-desktop.png" alt="HuliHoot desktop light mode interface" width="68%" />
+  <img src="./docs/media/hulihoot-mobile-dark.png" alt="HuliHoot mobile dark mode interface" width="26%" />
+</p>
+
+## What HuliHoot Does
+
+- **Turns room sounds into clear alerts:** Listens for doorbells, knocks, phone rings, alarms, and other everyday sounds, then alerts you with screen flashes, phone vibration, chimes, or browser notifications.
+- **Keeps your audio 100% private:** All listening happens directly on your device. HuliHoot never records, saves, or uploads your microphone audio.
+- **Works without internet or an account:** Open the app and use it right away offline, with no sign-up required.
+- **Learns custom sounds in 2 seconds:** Teach HuliHoot a specific doorbell, timer, or appliance beep without ever saving a recording of it.
+- **Alerts your computer from your phone:** Leave your phone near a door and pair it with your PC using a QR code or 6-letter code so alerts pop up on your screen while you wear headphones.
+
+## How to Try It
+
+1. Open [hulihoot.vercel.app](https://hulihoot.vercel.app) in your browser.
+2. Allow microphone access and tap **Start listening**.
+3. Open **Options and tuning** to calibrate your room for better accuracy, or install HuliHoot to your home screen for offline use.
+
+## Requirements
+
+- Any modern browser (Chrome, Edge, Firefox, or Safari) on desktop or mobile with a microphone.
+- Works best over HTTPS (or `localhost` when running locally).
+
+## Guides & Docs
+
+- [User Guide](./docs/USER_GUIDE.md): Step-by-step walkthrough for setup, profiles, custom sounds, phone-to-PC pairing, and troubleshooting.
+- [Optional Cloud Setup](./supabase/README.md): Developer guide for setting up optional account sync and cross-device relay with Supabase.
+- [Third-Party Notices](./NOTICE.md): Open-source models and libraries used in HuliHoot.
+
+## Running Locally & Verification
+
+Requires Node.js 22+ and `pnpm`.
 
 ```bash
 pnpm install
 pnpm dev
-pnpm build
 ```
 
-## Verification Commands
+To run the full verification suite:
 
 ```bash
 pnpm typecheck
@@ -20,32 +62,6 @@ pnpm verify:model
 pnpm verify:prod
 ```
 
-## Architecture
+## License
 
-- **On-Device Audio Classification**: Runs MediaPipe YAMNet WASM (`public/models/`) alongside deterministic 32-band DSP filtering inside a dedicated Web Worker, keeping UI rendering responsive and raw audio in volatile memory.
-- **Local Storage**: Persists alert history, sensitivity settings, and custom 32-band sound signatures locally in IndexedDB.
-- **Multi-Modal Alerts**: Delivers visual banners, screen flash, OLED standby wake cues, browser notifications, and mobile vibration patterns.
-- **Optional Cloud Sync**: Supports opt-in, metadata-only Supabase sync for alert history and irreversible 32-band vectors (never raw audio). See [supabase/README.md](./supabase/README.md) for schema and setup.
-
-## Production Deployment
-
-Deploy as a static HTTPS site on Vercel using the repository's [vercel.json](./vercel.json) (which sets immutable model/WASM caching, service worker and manifest revalidation, security headers, and SPA rewrites).
-
-- **Optional environment variables**: Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Vercel project settings to enable opt-in cloud sync.
-- **Guest Mode default**: When those variables are unset, HuliHoot runs 100% locally in offline Guest Mode with zero external runtime requests.
-
-## Real-Device Release Checklist
-
-Verify on both a **Laptop** and **Android Chrome standalone PWA** (installed via "Add to Home screen"):
-
-- [ ] **Wooden door knocks vs. desk noise**: Triggers reliably on wooden door knocks while ignoring keyboard typing and mouse clicks.
-- [ ] **Ringtone / appliance beep**: Detects phone ringtones and high-pitched beeps cleanly.
-- [ ] **Fan / music suppression**: Stays quiet under steady fan noise and background music without false positives.
-- [ ] **Airplane Mode cold reload**: Closes and reopens the installed PWA offline with Airplane Mode enabled; app shell and YAMNet WASM load from cache and continue monitoring.
-- [ ] **Optional Supabase sync** *(when configured)*: Sign in, verify metadata/vector sync, test data export, and verify account deletion clears remote data.
-
-## Privacy & Attribution
-
-- Microphone audio is processed solely in volatile browser memory (~40 ms ring buffers) and never recorded or uploaded.
-- Optional Supabase sync stores only explicit opt-in alert metadata and irreversible 32-band numeric sound vectors.
-- Third-party model and library attributions live in [NOTICE.md](./NOTICE.md).
+Licensed under the MIT License (`MIT`). See [LICENSE](./LICENSE).

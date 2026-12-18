@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { AccountState, HootActions, HootSnapshot } from '../../contracts';
-import { readDemoAccountConfig, type DemoAccountConfig } from '../../supabase/client';
 import { formatTime } from '../copy';
 import { HootIcon } from '../icons/HootIcon';
 import type { LegalTab } from './LegalSheet';
@@ -54,13 +53,6 @@ export function AccountPrivacySheet({
 }: AccountPrivacySheetProps) {
   const { account } = snapshot;
   const authenticated = account.status === 'authenticated';
-  const demoAccount = readDemoAccountConfig();
-  const isDemoAccount = Boolean(
-    authenticated &&
-      demoAccount &&
-      account.email &&
-      account.email.toLowerCase() === demoAccount.email.toLowerCase(),
-  );
   const [sessionEpoch, setSessionEpoch] = useState(0);
 
   useEffect(() => {
@@ -105,7 +97,6 @@ export function AccountPrivacySheet({
           <AuthForm
             account={account}
             actions={actions}
-            demoAccount={demoAccount}
             onOpenLegal={onOpenLegal}
           />
         )}
@@ -129,18 +120,12 @@ export function AccountPrivacySheet({
               doneMessage="Cloud alert history deleted."
               onConfirm={actions.deleteCloudLogs}
             />
-            {isDemoAccount ? (
-              <p className="hoot-muted hoot-small m-0">
-                Presentation demo account cannot be deleted.
-              </p>
-            ) : (
-              <ConfirmAction
-                key={`acct-${sessionEpoch}`}
-                label="Delete account"
-                doneMessage="Account deleted."
-                onConfirm={actions.deleteAccount}
-              />
-            )}
+            <ConfirmAction
+              key={`acct-${sessionEpoch}`}
+              label="Delete account"
+              doneMessage="Account deleted."
+              onConfirm={actions.deleteAccount}
+            />
           </>
         ) : null}
       </section>
@@ -186,12 +171,10 @@ export function AccountPrivacySheet({
 function AuthForm({
   account,
   actions,
-  demoAccount,
   onOpenLegal,
 }: {
   account: AccountState;
   actions: HootActions;
-  demoAccount: DemoAccountConfig | null;
   onOpenLegal?: (tab: LegalTab) => void;
 }) {
   const [mode, setMode] = useState<AuthMode>('sign_in');
@@ -325,27 +308,6 @@ function AuthForm({
       >
         {signUp ? 'Have an account? Sign in' : 'New here? Create an account'}
       </button>
-      {demoAccount ? (
-        <div className="flex flex-col gap-1 pt-1">
-          <button
-            type="button"
-            className="hoot-btn hoot-btn-block"
-            disabled={busy}
-            onClick={() => {
-              setLocalError(null);
-              void actions.signInWithEmail(demoAccount.email, demoAccount.password, {
-                autoEnableSync: true,
-              });
-            }}
-          >
-            <HootIcon name="spark" size={17} style={{ color: 'var(--hoot-accent)' }} />
-            Try demo account
-          </button>
-          <p className="hoot-muted hoot-xs m-0 text-center">
-            Presentation account ({demoAccount.email})
-          </p>
-        </div>
-      ) : null}
     </form>
   );
 }

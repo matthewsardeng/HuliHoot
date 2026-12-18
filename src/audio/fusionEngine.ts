@@ -86,47 +86,47 @@ const BACKGROUND_SUPPRESSION_CLASSES: ReadonlyArray<{
   {
     label: 'Music',
     threshold: 0.32,
-    badge: 'Background music detected — tightened sensitivity',
+    badge: 'Background music detected: tightened sensitivity',
   },
   {
     label: 'Singing',
     threshold: 0.35,
-    badge: 'Background music detected — tightened sensitivity',
+    badge: 'Background music detected: tightened sensitivity',
   },
   {
     label: 'Speech',
     threshold: 0.55,
-    badge: 'Ongoing speech detected — tightened sensitivity',
+    badge: 'Ongoing speech detected: tightened sensitivity',
   },
   {
     label: 'Conversation',
     threshold: 0.45,
-    badge: 'Ongoing speech detected — tightened sensitivity',
+    badge: 'Ongoing speech detected: tightened sensitivity',
   },
   {
     label: 'Chatter',
     threshold: 0.4,
-    badge: 'Ambient chatter detected — tightened sensitivity',
+    badge: 'Ambient chatter detected: tightened sensitivity',
   },
   {
     label: 'Air conditioning',
     threshold: 0.35,
-    badge: 'AC / fan hum detected — tightened sensitivity',
+    badge: 'AC / fan hum detected: tightened sensitivity',
   },
   {
     label: 'Mechanical fan',
     threshold: 0.35,
-    badge: 'AC / fan hum detected — tightened sensitivity',
+    badge: 'AC / fan hum detected: tightened sensitivity',
   },
   {
     label: 'Traffic noise, roadway noise',
     threshold: 0.35,
-    badge: 'Traffic noise detected — tightened sensitivity',
+    badge: 'Traffic noise detected: tightened sensitivity',
   },
   {
     label: 'Television',
     threshold: 0.4,
-    badge: 'TV / speaker audio detected — tightened sensitivity',
+    badge: 'TV / speaker audio detected: tightened sensitivity',
   },
 ];
 
@@ -309,7 +309,7 @@ export class HybridFusionEngine {
 
   /**
    * Feeds a fast DSP transient pulse timestamp (called from audio frames)
-   * so DSP double-knock impulses spaced 80–800ms apart can corroborate
+   * so DSP double-knock impulses spaced 80-800ms apart can corroborate
    * a YAMNet Knock classification. Never fires on its own without YAMNet Knock.
    */
   recordDspImpulse(dsp: DspFrameMetrics): boolean {
@@ -393,8 +393,8 @@ export class HybridFusionEngine {
         best = {
           active: true,
           reason: suppressNonEmergency
-            ? `Ignored sound "${highestIgnoredClass}" active — suppressing non-emergency alerts`
-            : `Ignored sound "${highestIgnoredClass}" detected — tightened sensitivity`,
+            ? `Ignored sound "${highestIgnoredClass}" active: suppressing non-emergency alerts`
+            : `Ignored sound "${highestIgnoredClass}" detected: tightened sensitivity`,
           matchedClass: highestIgnoredClass,
           score: highestIgnoredScore,
           thresholdBoost: best.thresholdBoost + IGNORED_CLASS_BOOST,
@@ -770,7 +770,7 @@ export class HybridFusionEngine {
         passed: confirmed,
         reason:
           fp.quality === 'too_noisy'
-            ? 'Sample too noisy — re-teach'
+            ? 'Sample too noisy. Re-teach.'
             : !hasValidFingerprint
               ? 'Not taught yet'
               : !customSnrPassed
