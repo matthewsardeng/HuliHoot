@@ -218,7 +218,7 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
         </div>
       </section>
 
-      {/* Test an alert — uniform 2-column grid */}
+      {/* Test an alert (uniform 2-column grid) */}
       <section className="hoot-sheet-section" aria-labelledby="hoot-test-title">
         <div>
           <h3 id="hoot-test-title" className="hoot-section-title">
@@ -251,7 +251,76 @@ export function TuningSheet({ open, onClose, snapshot, actions }: TuningSheetPro
           })}
         </div>
       </section>
+
+      <ResetPreferencesSection actions={actions} />
     </Sheet>
+  );
+}
+
+function ResetPreferencesSection({ actions }: { actions: HootActions }) {
+  const [state, setState] = useState<'idle' | 'confirming' | 'working' | 'done'>('idle');
+
+  const confirmReset = async () => {
+    setState('working');
+    try {
+      await actions.resetPreferences();
+      setState('done');
+    } catch {
+      setState('idle');
+    }
+  };
+
+  return (
+    <section className="hoot-sheet-section" aria-labelledby="hoot-reset-prefs-title">
+      <div>
+        <h3 id="hoot-reset-prefs-title" className="hoot-section-title">
+          Reset preferences
+        </h3>
+        <p className="hoot-muted hoot-small m-0 mt-1">
+          Restores default room type, profiles, sensitivity, alert delivery, and ignored noises. Alert history and
+          taught sounds are kept.
+        </p>
+      </div>
+      {state === 'confirming' || state === 'working' ? (
+        <div className="hoot-callout hoot-callout-danger flex flex-col gap-3">
+          <p className="hoot-small m-0 font-semibold">Reset preferences to defaults?</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="hoot-btn hoot-btn-danger"
+              disabled={state === 'working'}
+              onClick={() => void confirmReset()}
+            >
+              {state === 'working' ? 'Resetting' : 'Confirm reset'}
+            </button>
+            <button
+              type="button"
+              className="hoot-btn"
+              disabled={state === 'working'}
+              onClick={() => setState('idle')}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            className="hoot-btn hoot-btn-block"
+            onClick={() => setState('confirming')}
+          >
+            <HootIcon name="refresh" size={17} style={{ color: 'var(--hoot-accent)' }} />
+            Reset preferences to defaults
+          </button>
+          {state === 'done' ? (
+            <p className="hoot-muted hoot-small m-0" aria-live="polite">
+              Preferences restored to defaults.
+            </p>
+          ) : null}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -444,9 +513,9 @@ function MicCheckSection({
   const levelSummary = !clip
     ? ''
     : clip.isClipping
-      ? 'Very loud input — mic is clipping slightly'
+      ? 'Very loud input: mic is clipping slightly'
       : clip.peakLevel < 0.02
-        ? 'Very quiet input — check mic volume or move closer'
+        ? 'Very quiet input: check mic volume or move closer'
         : 'Clear input level';
 
   return (
@@ -488,7 +557,7 @@ function MicCheckSection({
                 <div className="hoot-meter-fill" style={{ transform: `scaleX(${percent / 100})` }} />
               </div>
               <p className="m-0 font-semibold" aria-live="polite">
-                Recording 3 seconds — make a sound to test
+                Recording 3 seconds: make a sound to test
               </p>
             </div>
           ) : null}

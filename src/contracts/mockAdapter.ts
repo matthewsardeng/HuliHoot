@@ -931,7 +931,7 @@ export class MockHootAdapter implements HootController {
       JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
-          note: 'Metadata only — no raw audio is ever recorded or stored.',
+          note: 'Metadata only: no raw audio is ever recorded or stored.',
           presetId: this.snapshot.presetId,
           enabledTriggers: this.snapshot.enabledTriggers,
           sensitivityOffsets: this.snapshot.sensitivityOffsets,
@@ -964,6 +964,23 @@ export class MockHootAdapter implements HootController {
     clearAccountNotice: () => {
       this.patch({
         account: { ...this.snapshot.account, noticeMessage: null },
+      });
+    },
+
+    resetPreferences: async () => {
+      this.patch({
+        presetId: 'quiet',
+        enabledTriggers: createDefaultEnabledTriggers(),
+        sensitivityOffsets: {},
+        delivery: { ...DEFAULT_ALERT_DELIVERY },
+        deliveryOverrides: { categories: {}, triggers: {} },
+        profiles: DEFAULT_PROFILES.map((p) => ({ ...p })),
+        activeProfileId: 'everyday',
+        ignoredYamnetClasses: [],
+        addedLibrarySounds: [],
+        accentColor: 'amber',
+        historyLimit: 200,
+        preventSleep: true,
       });
     },
   };

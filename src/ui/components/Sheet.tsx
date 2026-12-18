@@ -8,6 +8,7 @@ export interface SheetProps {
   onClose: () => void;
   title: string;
   description?: string;
+  variant?: 'sheet' | 'modal';
   children: ReactNode;
 }
 
@@ -44,7 +45,7 @@ function focusableWithin(root: HTMLElement): HTMLElement[] {
   );
 }
 
-export function Sheet({ open, onClose, title, description, children }: SheetProps) {
+export function Sheet({ open, onClose, title, description, variant = 'sheet', children }: SheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const [mounted, setMounted] = useState(open);
@@ -140,7 +141,7 @@ export function Sheet({ open, onClose, title, description, children }: SheetProp
 
   const sheet = (
     <div
-      className="hoot-sheet"
+      className={variant === 'modal' ? 'hoot-sheet hoot-sheet-modal' : 'hoot-sheet'}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}

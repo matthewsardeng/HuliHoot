@@ -458,6 +458,7 @@ export interface HootActions {
   removeLibrarySound(id: ExtraLibraryTriggerId): void;
   setSensitivityOffset(id: TriggerId, offset: number): void;
   resetSensitivity(id?: TriggerId): void;
+  resetPreferences(): Promise<void>;
   setOutputMode(mode: OutputMode): void;
   updateDelivery(patch: Partial<AlertDeliveryConfig>): void;
   setCategoryDeliveryOverride(
