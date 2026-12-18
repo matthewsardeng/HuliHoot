@@ -206,7 +206,7 @@ export function TeachSoundDialog({ open, onClose, snapshot, actions }: TeachSoun
               Your sounds ({customFingerprints.length}/{MAX_CUSTOM_SOUNDS})
             </h3>
             <p className="hoot-muted hoot-small m-0 mt-1">
-              Stored locally as compact spectral summaries — never playable audio.
+              Stored locally as compact spectral summaries, never playable audio.
             </p>
           </div>
           <ul className="m-0 list-none p-0">

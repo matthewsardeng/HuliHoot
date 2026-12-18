@@ -1206,7 +1206,7 @@ export class HootDb {
     return JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        note: 'Metadata only — no raw audio is ever recorded or stored.',
+        note: 'Metadata only: no raw audio is ever recorded or stored.',
         preferences: serializePreferences(state.preferences),
         customFingerprints: state.customFingerprints,
         customFingerprint: state.customFingerprint,

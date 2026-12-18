@@ -1,4 +1,4 @@
--- Hoot Privacy-First Cloud Sync Schema (Metadata Only — Zero Raw Audio)
+-- Hoot Privacy-First Cloud Sync Schema (Metadata Only, Zero Raw Audio)
 -- Tables store only tuning preferences, alert metadata, and irreversible 32-band spectral vectors.
 
 create table if not exists public.user_preferences (

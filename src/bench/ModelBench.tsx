@@ -440,7 +440,7 @@ export function ModelBench() {
       '| :--- | :--- | :--- |',
       ...HARDWARE_SCORECARD_ITEMS.map((item) => {
         const entry = scorecard[deviceProfile][item.id];
-        return `| ${item.title} | ${entry.status.toUpperCase()} | ${entry.notes || '—'} |`;
+        return `| ${item.title} | ${entry.status.toUpperCase()} | ${entry.notes || '-'} |`;
       }),
     ];
     try {
@@ -655,7 +655,7 @@ export function ModelBench() {
             <p className="mt-1.5 text-[11px] text-[#57534E]">
               {baselineInfo.frameCount > 0
                 ? `Calibrated 32-band floor (${baselineInfo.frameCount} frames)`
-                : 'Default floor — click "Calibrate 3s" once mic is armed'}
+                : 'Default floor. Click "Calibrate 3s" once mic is armed.'}
             </p>
           </div>
         </section>
@@ -679,7 +679,7 @@ export function ModelBench() {
               <p className="mt-1 text-xs text-[#57534E]">
                 Feeds deterministic PCM clips or your own real audio files directly through the
                 compiled local <strong>MediaPipe YAMNet WASM + DSP + Hybrid Fusion</strong>{' '}
-                pipeline — no mocks.
+                pipeline (no mocks).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -810,7 +810,7 @@ export function ModelBench() {
                           {row.topCategories
                             .slice(0, 3)
                             .map((c) => `${c.categoryName} ${Math.round(c.score * 100)}%`)
-                            .join(', ') || '—'}
+                            .join(', ') || '-'}
                         </td>
                         <td className="py-2.5 pr-3 font-mono text-[11px]">
                           +{row.peakSnrDb} dB
@@ -859,13 +859,13 @@ export function ModelBench() {
                 <div className="rounded-lg border border-[#ECEAE3] bg-[#F7F6F2] p-2.5">
                   <div className="text-[11px] text-[#57534E]">Live RMS</div>
                   <div className="font-mono text-sm font-bold">
-                    {liveDsp ? formatDb(liveDsp.rmsDb) : '—'}
+                    {liveDsp ? formatDb(liveDsp.rmsDb) : '-'}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[#ECEAE3] bg-[#F7F6F2] p-2.5">
                   <div className="text-[11px] text-[#57534E]">Effective SNR</div>
                   <div className="font-mono text-sm font-bold text-[#0F766E]">
-                    {liveDsp ? `+${liveDsp.effectiveSnrDb.toFixed(1)} dB` : '—'}
+                    {liveDsp ? `+${liveDsp.effectiveSnrDb.toFixed(1)} dB` : '-'}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[#ECEAE3] bg-[#F7F6F2] p-2.5">
@@ -873,7 +873,7 @@ export function ModelBench() {
                   <div className="font-mono text-sm font-bold">
                     {liveDsp
                       ? `${liveDsp.crestFactorDb.toFixed(0)} / ${liveDsp.tonalityDb.toFixed(0)} dB`
-                      : '—'}
+                      : '-'}
                   </div>
                 </div>
               </div>
@@ -940,7 +940,7 @@ export function ModelBench() {
                     </p>
                   ) : (
                     <p className="text-[11px] text-[#57534E]">
-                      Stores an irreversible 32-band math vector in memory — zero raw audio saved.
+                      Stores an irreversible 32-band math vector in memory; zero raw audio saved.
                     </p>
                   )}
                 </div>
@@ -1167,7 +1167,7 @@ export function ModelBench() {
                               : 'border border-[#D6D3CB] bg-white text-[#57534E]'
                           }`}
                         >
-                          {st === 'untested' ? '—' : st}
+                          {st === 'untested' ? '-' : st}
                         </button>
                       ))}
                     </div>

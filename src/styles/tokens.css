@@ -64,7 +64,7 @@
   --duration-drawer: 280ms;
 }
 
-/* Unified icon accent palettes — Light mode */
+/* Unified icon accent palettes (Light mode) */
 :root[data-accent='amber'] {
   --hoot-accent: #b45309;
   --hoot-accent-soft: color-mix(in srgb, #b45309 13%, var(--panel));

@@ -21,13 +21,13 @@ To enable optional metadata-only cloud sync on a Supabase project:
 
 ## 2. Migrations Overview
 
-- **`001_hoot_privacy_schema.sql`** — Creates the base metadata-only tables (`public.user_preferences`, `public.alert_logs`, `public.custom_sound_vectors`) and security invariants:
+- **`001_hoot_privacy_schema.sql`**: Creates the base metadata-only tables (`public.user_preferences`, `public.alert_logs`, `public.custom_sound_vectors`) and security invariants:
   - Zero raw audio, blob, or transcript columns.
   - `custom_sound_vectors.vector_32` enforces `array_length(vector_32, 1) = 32`.
   - Row-Level Security (`(select auth.uid()) = user_id`) enabled on all tables for `authenticated` only; `anon` has zero table privileges.
   - `public.delete_my_account()` deletes all user metadata rows and the `auth.users` account for `auth.uid()`.
 
-- **`002_hoot_v2_customization.sql`** — Idempotent v2 schema upgrade preserving all `001` RLS policies and `public.delete_my_account()` invariants:
+- **`002_hoot_v2_customization.sql`**: Idempotent v2 schema upgrade preserving all `001` RLS policies and `public.delete_my_account()` invariants:
   - Relaxes the narrow `user_preferences.output_mode` and `alert_logs.trigger_id` check constraints and enforces a safe `trigger_id` format check (`char_length(trigger_id) between 1 and 80 and trigger_id ~ '^[a-z0-9_:-]+$'`) so library sounds and custom categories sync cleanly.
   - Extends `public.user_preferences` with v2 customization fields: `alert_delivery`, `delivery_overrides`, `profiles`, `active_profile_id`, `ignored_classes`, `added_library_sounds`, `accent_color`, `history_limit` (`50 | 200 | 500`), and `terms_accepted_at`.
   - Extends `public.alert_logs` with `category_id` and `source_device_name`.

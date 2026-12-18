@@ -102,11 +102,11 @@ export interface DspFrameMetrics {
   peak: number;
   /** True when peak amplitude hits digital saturation (>= 0.98) */
   isClipping: boolean;
-  /** Peak-to-RMS ratio in dB — high (>= 10 dB) for crisp knocks/claps */
+  /** Peak-to-RMS ratio in dB: high (>= 10 dB) for crisp knocks/claps */
   crestFactorDb: number;
-  /** Peak band energy minus median band energy (dB) — high (>= 12 dB) for tonal beeps/chimes */
+  /** Peak band energy minus median band energy (dB): high (>= 12 dB) for tonal beeps/chimes */
   tonalityDb: number;
-  /** Low-mid (120–900 Hz) minus high-frequency (2.5–8 kHz) excess spectral ratio (dB) */
+  /** Low-mid (120-900 Hz) minus high-frequency (2.5-8 kHz) excess spectral ratio (dB) */
   lowMidDominanceDb: number;
   /** 32 log-spaced frequency band energies in dB */
   bandDb: Float32Array;
@@ -126,9 +126,9 @@ export interface RoomBaseline {
   frameCount: number;
   floorRmsDb: number;
   bandFloorDb: Float32Array;
-  /** Anchor RMS floor from user calibration — adaptive EMA never drops > 2 dB below this */
+  /** Anchor RMS floor from user calibration; adaptive EMA never drops > 2 dB below this */
   calibratedFloorRmsDb?: number;
-  /** Anchor per-band floor from user calibration — adaptive EMA never drops > 2 dB below this */
+  /** Anchor per-band floor from user calibration; adaptive EMA never drops > 2 dB below this */
   calibratedBandFloorDb?: Float32Array;
 }
 

@@ -118,7 +118,7 @@ export function generateDoorKnock(
   return clampPcm(out);
 }
 
-/** Rapid mechanical keyboard typing bursts (2.8–5.8 kHz key clacks with minimal low-mid body). */
+/** Rapid mechanical keyboard typing bursts (2.8-5.8 kHz key clacks with minimal low-mid body). */
 export function generateKeyboardTyping(
   durationSec = 1.6,
   amplitude = 0.52,
@@ -147,7 +147,7 @@ export function generateKeyboardTyping(
   return clampPcm(out);
 }
 
-/** Crisp double mouse click (3.2–6.2 kHz microswitch transient, zero wooden thud). */
+/** Crisp double mouse click (3.2-6.2 kHz microswitch transient, zero wooden thud). */
 export function generateMouseClicks(
   durationSec = 1.2,
   amplitude = 0.5,
@@ -233,7 +233,7 @@ export function generateDoorbellChime(
   return clampPcm(out);
 }
 
-/** Gliding human attention whistle (1.85–2.4 kHz) for opt-in Attention trigger testing. */
+/** Gliding human attention whistle (1.85-2.4 kHz) for opt-in Attention trigger testing. */
 export function generateAttentionWhistle(
   durationSec = 1.6,
   amplitude = 0.45,

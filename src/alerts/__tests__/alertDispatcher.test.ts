@@ -43,7 +43,7 @@ class FakeIconLink {
 }
 
 class FakeDocument {
-  title = 'HuliHoot — On-Device Sound Awareness';
+  title = 'HuliHoot: On-Device Sound Awareness';
   visibilityState: DocumentVisibilityState = 'visible';
   readonly iconLink: FakeIconLink | null;
   readonly listeners = new Map<string, Set<() => void>>();

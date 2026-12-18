@@ -322,7 +322,7 @@ export function PairDeviceSheet({
               </label>
               <div className="hoot-row-detail">
                 {relay.mode === 'room' && relay.autoPairEnabled
-                  ? `Paused while in Quick Room — resumes for ${account.email} when you leave`
+                  ? `Paused while in Quick Room; resumes for ${account.email} when you leave`
                   : `Automatically link devices signed into ${account.email}`}
               </div>
             </div>
