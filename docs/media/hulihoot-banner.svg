@@ -5,28 +5,39 @@
       stroke: #e4e1d8;
       stroke-width: 1;
     }
-    .stage-tile {
-      fill: #111110;
-      stroke: #2c2c29;
+    .divider {
+      stroke: #e4e1d8;
       stroke-width: 1;
     }
-    .owl-stroke {
+    .icon-tile {
+      fill: #ffffff;
+      stroke: #e4e1d8;
+      stroke-width: 1.5;
+    }
+    .owl-ink {
       fill: none;
-      stroke: #f59e0b;
+      stroke: #161616;
       stroke-width: 3.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .owl-beak {
+      fill: none;
+      stroke: #b45309;
+      stroke-width: 3.4;
       stroke-linecap: round;
       stroke-linejoin: round;
     }
     .owl-eye {
       transform-box: fill-box;
       transform-origin: center;
-      animation: owl-blink 5.2s ease-in-out infinite;
+      animation: owl-blink 6s ease-in-out infinite;
     }
     .wordmark {
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      font-size: 86px;
+      font-size: 74px;
       font-weight: 700;
-      letter-spacing: -2.4px;
+      letter-spacing: -2.2px;
       fill: #111110;
     }
     .subtitle {
@@ -36,30 +47,197 @@
       letter-spacing: -0.2px;
       fill: #55544e;
     }
-    @keyframes owl-blink {
-      0%, 91%, 100% { transform: scaleY(1); }
-      94.5% { transform: scaleY(0.1); }
-      97.5% { transform: scaleY(1); }
+    .card-bg {
+      fill: #ffffff;
+      stroke: #e4e1d8;
+      stroke-width: 1.25;
     }
+    .card-accent {
+      fill: #b45309;
+    }
+    .card-title {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 23px;
+      font-weight: 650;
+      letter-spacing: -0.3px;
+      fill: #111110;
+    }
+    .card-sub {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 450;
+      fill: #55544e;
+    }
+    .card-icon-bg {
+      fill: #fef3c7;
+      stroke: #f3d99b;
+      stroke-width: 1;
+    }
+    .card-icon-stroke {
+      fill: none;
+      stroke: #b45309;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .bar {
+      fill: #d6d2c6;
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: wave-pulse 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .b0 { animation-delay: -6.0s; }
+    .b1 { animation-delay: -5.972s; }
+    .b2 { animation-delay: -5.944s; }
+    .b3 { animation-delay: -5.916s; }
+    .b4 { animation-delay: -5.888s; }
+    .b5 { animation-delay: -5.86s; }
+    .b6 { animation-delay: -5.832s; }
+    .b7 { animation-delay: -5.804s; }
+    .b8 { animation-delay: -5.776s; }
+    .b9 { animation-delay: -5.748s; }
+    .b10 { animation-delay: -5.72s; }
+    .b11 { animation-delay: -5.692s; }
+    .b12 { animation-delay: -5.664s; }
+    .b13 { animation-delay: -5.636s; }
+    .b14 { animation-delay: -5.608s; }
+    .b15 { animation-delay: -5.58s; }
+    .b16 { animation-delay: -5.552s; }
+    .b17 { animation-delay: -5.524s; }
+    .b18 { animation-delay: -5.496s; }
+    .b19 { animation-delay: -5.468s; }
+    .b20 { animation-delay: -5.44s; }
+    .b21 { animation-delay: -5.412s; }
+    .b22 { animation-delay: -5.384s; }
+    .b23 { animation-delay: -5.356s; }
+    .b24 { animation-delay: -5.328s; }
+    .b25 { animation-delay: -5.3s; }
+
+    .card-1 {
+      animation: card-one 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .card-2 {
+      animation: card-two 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+
+    @keyframes wave-pulse {
+      0%, 10% { transform: scaleY(0.32); fill: #d6d2c6; }
+      17% { transform: scaleY(1.08); fill: #b45309; }
+      26% { transform: scaleY(0.46); fill: #c9a77c; }
+      36%, 56% { transform: scaleY(0.30); fill: #d6d2c6; }
+      66% { transform: scaleY(1.04); fill: #b45309; }
+      76% { transform: scaleY(0.44); fill: #c9a77c; }
+      88%, 100% { transform: scaleY(0.32); fill: #d6d2c6; }
+    }
+
+    @keyframes card-one {
+      0%, 16% { opacity: 0; transform: translateY(10px); }
+      22%, 48% { opacity: 1; transform: translateY(0px); }
+      54%, 100% { opacity: 0; transform: translateY(-6px); }
+    }
+
+    @keyframes card-two {
+      0%, 65% { opacity: 0; transform: translateY(10px); }
+      71%, 93% { opacity: 1; transform: translateY(0px); }
+      98%, 100% { opacity: 0; transform: translateY(-6px); }
+    }
+
+    @keyframes owl-blink {
+      0%, 44%, 52%, 100% { transform: scaleY(1); }
+      47.5% { transform: scaleY(0.12); }
+    }
+
     @media (prefers-reduced-motion: reduce) {
+      .bar { animation: none; transform: scaleY(0.68); fill: #d6d2c6; }
+      .b10, .b11, .b12, .b13, .b14, .b15 { fill: #b45309; transform: scaleY(0.95); }
+      .card-1 { animation: none; opacity: 1; transform: none; }
+      .card-2 { animation: none; opacity: 0; }
       .owl-eye { animation: none; transform: scaleY(1); }
     }
   </style>
 
-  <rect class="surface" x="1" y="1" width="1598" height="398" rx="22" />
+  <!-- Single flat Tactile Paper surface -->
+  <rect class="surface" x="1" y="1" width="1598" height="398" rx="24" />
 
-  <g transform="translate(566, 122)">
-    <rect class="stage-tile" x="0" y="0" width="96" height="96" rx="22" />
-    <g transform="translate(17, 17) scale(1.29)">
-      <path class="owl-stroke" d="M8 15 L16 9.5 L24 15 L32 9.5 L40 15" />
-      <circle class="owl-stroke owl-eye" cx="16.5" cy="25" r="7" />
-      <circle class="owl-stroke owl-eye" cx="31.5" cy="25" r="7" />
-      <path class="owl-stroke" d="M21.25 33.5 L24 37.5 L26.75 33.5" />
+  <!-- Left Zone: Brand lockup + plain-language copy -->
+  <g transform="translate(88, 108)">
+    <!-- White Tactile Paper app icon tile with true two-tone HuliHoot emblem -->
+    <rect class="icon-tile" x="0" y="0" width="84" height="84" rx="20" />
+    <g transform="translate(14, 14) scale(1.167)">
+      <path class="owl-ink" d="M8 15 L16 9.5 L24 15 L32 9.5 L40 15" />
+      <circle class="owl-ink owl-eye" cx="16.5" cy="25" r="7" />
+      <circle class="owl-ink owl-eye" cx="31.5" cy="25" r="7" />
+      <path class="owl-beak" d="M21.25 33.5 L24 37.5 L26.75 33.5" />
     </g>
-    <text class="wordmark" x="122" y="77">HuliHoot</text>
+    <text class="wordmark" x="108" y="67">HuliHoot</text>
+
+    <text class="subtitle" x="2" y="136">Visual and vibration alerts for everyday sounds</text>
+    <text class="subtitle" x="2" y="172">in your browser, completely private and offline.</text>
   </g>
 
-  <text class="subtitle" x="800" y="286" text-anchor="middle">
-    Visual and vibration alerts for everyday sounds in your browser, completely private and offline.
-  </text>
+  <!-- Subtle architectural vertical hairline -->
+  <line class="divider" x1="936" y1="68" x2="936" y2="332" />
+
+  <!-- Right Zone: Dynamic live acoustic instrument + synced tactile alert cards -->
+  <g>
+    <!-- Beat 1 Alert Card: Door knock -->
+    <g class="card-1">
+      <g transform="translate(998, 92)">
+        <rect class="card-bg" x="0" y="0" width="486" height="94" rx="14" />
+        <rect class="card-accent" x="14" y="18" width="4" height="58" rx="2" />
+        <rect class="card-icon-bg" x="34" y="23" width="48" height="48" rx="12" />
+        <g transform="translate(46, 35)">
+          <rect class="card-icon-stroke" x="4" y="2" width="16" height="20" rx="2" />
+          <circle cx="15" cy="12" r="1.4" fill="#b45309" />
+        </g>
+        <text class="card-title" x="100" y="44">Door knock</text>
+        <text class="card-sub" x="100" y="68">Detected on this device</text>
+      </g>
+    </g>
+
+    <!-- Beat 2 Alert Card: Doorbell -->
+    <g class="card-2">
+      <g transform="translate(998, 92)">
+        <rect class="card-bg" x="0" y="0" width="486" height="94" rx="14" />
+        <rect class="card-accent" x="14" y="18" width="4" height="58" rx="2" />
+        <rect class="card-icon-bg" x="34" y="23" width="48" height="48" rx="12" />
+        <g transform="translate(46, 35)">
+          <path class="card-icon-stroke" d="M12 3 C8.5 3 6 5.5 6 9 L6 15 L4 18 L20 18 L18 15 L18 9 C18 5.5 15.5 3 12 3 Z" />
+          <path class="card-icon-stroke" d="M10 21 C10.6 21.8 13.4 21.8 14 21" />
+        </g>
+        <text class="card-title" x="100" y="44">Doorbell</text>
+        <text class="card-sub" x="100" y="68">Visual and vibration alert</text>
+      </g>
+    </g>
+
+    <!-- Precision 26-bar live acoustic waveform -->
+    <g>
+      <rect class="bar b0" x="998.0" y="262.2" width="5" height="39.6" rx="2.5" />
+      <rect class="bar b1" x="1017.2" y="260.5" width="5" height="43.0" rx="2.5" />
+      <rect class="bar b2" x="1036.4" y="258.6" width="5" height="46.8" rx="2.5" />
+      <rect class="bar b3" x="1055.6" y="256.4" width="5" height="51.1" rx="2.5" />
+      <rect class="bar b4" x="1074.8" y="254.2" width="5" height="55.7" rx="2.5" />
+      <rect class="bar b5" x="1094.0" y="251.8" width="5" height="60.4" rx="2.5" />
+      <rect class="bar b6" x="1113.2" y="249.4" width="5" height="65.2" rx="2.5" />
+      <rect class="bar b7" x="1132.4" y="247.1" width="5" height="69.8" rx="2.5" />
+      <rect class="bar b8" x="1151.6" y="244.9" width="5" height="74.1" rx="2.5" />
+      <rect class="bar b9" x="1170.8" y="243.1" width="5" height="77.8" rx="2.5" />
+      <rect class="bar b10" x="1190.0" y="241.7" width="5" height="80.7" rx="2.5" />
+      <rect class="bar b11" x="1209.2" y="240.6" width="5" height="82.8" rx="2.5" />
+      <rect class="bar b12" x="1228.4" y="240.1" width="5" height="83.9" rx="2.5" />
+      <rect class="bar b13" x="1247.6" y="240.1" width="5" height="83.9" rx="2.5" />
+      <rect class="bar b14" x="1266.8" y="240.6" width="5" height="82.8" rx="2.5" />
+      <rect class="bar b15" x="1286.0" y="241.7" width="5" height="80.7" rx="2.5" />
+      <rect class="bar b16" x="1305.2" y="243.1" width="5" height="77.8" rx="2.5" />
+      <rect class="bar b17" x="1324.4" y="244.9" width="5" height="74.1" rx="2.5" />
+      <rect class="bar b18" x="1343.6" y="247.1" width="5" height="69.8" rx="2.5" />
+      <rect class="bar b19" x="1362.8" y="249.4" width="5" height="65.2" rx="2.5" />
+      <rect class="bar b20" x="1382.0" y="251.8" width="5" height="60.4" rx="2.5" />
+      <rect class="bar b21" x="1401.2" y="254.2" width="5" height="55.7" rx="2.5" />
+      <rect class="bar b22" x="1420.4" y="256.4" width="5" height="51.1" rx="2.5" />
+      <rect class="bar b23" x="1439.6" y="258.6" width="5" height="46.8" rx="2.5" />
+      <rect class="bar b24" x="1458.8" y="260.5" width="5" height="43.0" rx="2.5" />
+      <rect class="bar b25" x="1478.0" y="262.2" width="5" height="39.6" rx="2.5" />
+    </g>
+  </g>
 </svg>
