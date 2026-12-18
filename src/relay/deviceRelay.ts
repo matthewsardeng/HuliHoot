@@ -17,7 +17,7 @@ const MAX_SEEN_ALERT_IDS = 128;
 
 export interface EncryptedRelayPacket {
   v: 1;
-  alg: 'aes-gcm' | 'fallback';
+  alg: 'aes-gcm';
   iv: string;
   ct: string;
 }
@@ -89,7 +89,6 @@ export interface DeviceRelayOptions {
   initialAutoPairEnabled?: boolean;
   getSupabaseClient?: () => SupabaseClient | null;
   transportFactory?: (channelName: string) => RelayTransport;
-  forceFallbackCrypto?: boolean;
   onStateChange?: (state: RelayState) => void;
   onRemoteAlert?: (alert: AlertEvent) => void;
   onRemoteDismiss?: (event: RelayDismissEvent) => void;
@@ -197,6 +196,7 @@ function base64ToBytes(b64: string): Uint8Array {
 function hasWebCryptoSubtle(): boolean {
   return (
     typeof crypto !== 'undefined' &&
+    typeof crypto.getRandomValues === 'function' &&
     typeof crypto.subtle !== 'undefined' &&
     typeof crypto.subtle.importKey === 'function' &&
     typeof crypto.subtle.deriveKey === 'function' &&
@@ -205,44 +205,8 @@ function hasWebCryptoSubtle(): boolean {
   );
 }
 
-function fnv1a32(data: Uint8Array, seed = 0x811c9dc5): number {
-  let hash = seed >>> 0;
-  for (let i = 0; i < data.length; i += 1) {
-    hash ^= data[i];
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-function fallbackKeystream(secret: string, ivBytes: Uint8Array, length: number): Uint8Array {
-  const encoder = new TextEncoder();
-  const secretBytes = encoder.encode(`${E2E_SALT_PREFIX}${secret}`);
-  const out = new Uint8Array(length);
-  let state = fnv1a32(secretBytes, 0x811c9dc5);
-  state = fnv1a32(ivBytes, state);
-  for (let i = 0; i < length; i += 1) {
-    state = (Math.imul(state ^ (i & 0xff), 0x01000193) + 0x9e3779b9) >>> 0;
-    out[i] = (state >>> 24) ^ (state & 0xff);
-  }
-  return out;
-}
-
-function fallbackMacTag(secret: string, ivBytes: Uint8Array, cipherBytes: Uint8Array): Uint8Array {
-  const encoder = new TextEncoder();
-  const secretBytes = encoder.encode(`${E2E_SALT_PREFIX}mac:${secret}`);
-  const h1 = fnv1a32(cipherBytes, fnv1a32(ivBytes, fnv1a32(secretBytes, 0x811c9dc5)));
-  const h2 = fnv1a32(ivBytes, fnv1a32(cipherBytes, fnv1a32(secretBytes, 0x9e3779b9)));
-  const tag = new Uint8Array(8);
-  tag[0] = (h1 >>> 24) & 0xff;
-  tag[1] = (h1 >>> 16) & 0xff;
-  tag[2] = (h1 >>> 8) & 0xff;
-  tag[3] = h1 & 0xff;
-  tag[4] = (h2 >>> 24) & 0xff;
-  tag[5] = (h2 >>> 16) & 0xff;
-  tag[6] = (h2 >>> 8) & 0xff;
-  tag[7] = h2 & 0xff;
-  return tag;
-}
+const WEB_CRYPTO_REQUIRED_ERROR =
+  'End-to-end relay encryption requires a secure HTTPS context (Web Crypto API unavailable).';
 
 async function deriveAesGcmKey(secret: string): Promise<CryptoKey> {
   const encoder = new TextEncoder();
@@ -269,67 +233,52 @@ async function deriveAesGcmKey(secret: string): Promise<CryptoKey> {
 
 /**
  * Encrypts a metadata-only relay message client-side using Web Crypto
- * PBKDF2-SHA256 + AES-GCM-256 (with a deterministic keyed fallback when
- * crypto.subtle is unavailable in an insecure HTTP context).
+ * PBKDF2-SHA256 + AES-GCM-256. Fails closed if Web Crypto is unavailable.
  */
 export async function encryptRelayPayload(
   payload: RelayWireMessage,
   secret: string,
-  options?: { forceFallback?: boolean },
 ): Promise<EncryptedRelayPacket> {
+  if (!hasWebCryptoSubtle()) {
+    throw new Error(WEB_CRYPTO_REQUIRED_ERROR);
+  }
   const encoder = new TextEncoder();
   const plaintext = encoder.encode(JSON.stringify(payload));
   const iv = new Uint8Array(12);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(iv);
-  } else {
-    for (let i = 0; i < iv.length; i += 1) {
-      iv[i] = Math.floor(Math.random() * 256);
-    }
-  }
+  crypto.getRandomValues(iv);
 
-  if (!options?.forceFallback && hasWebCryptoSubtle()) {
-    const key = await deriveAesGcmKey(secret);
-    const cipherBuf = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      key,
-      plaintext,
-    );
-    return {
-      v: 1,
-      alg: 'aes-gcm',
-      iv: bytesToBase64(iv),
-      ct: bytesToBase64(new Uint8Array(cipherBuf)),
-    };
-  }
-
-  const stream = fallbackKeystream(secret, iv, plaintext.length);
-  const cipher = new Uint8Array(plaintext.length);
-  for (let i = 0; i < plaintext.length; i += 1) {
-    cipher[i] = plaintext[i] ^ stream[i];
-  }
-  const tag = fallbackMacTag(secret, iv, cipher);
-  const combined = new Uint8Array(cipher.length + tag.length);
-  combined.set(cipher, 0);
-  combined.set(tag, cipher.length);
-
+  const key = await deriveAesGcmKey(secret);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    plaintext,
+  );
   return {
     v: 1,
-    alg: 'fallback',
+    alg: 'aes-gcm',
     iv: bytesToBase64(iv),
-    ct: bytesToBase64(combined),
+    ct: bytesToBase64(new Uint8Array(cipherBuf)),
   };
 }
 
 /**
- * Decrypts and authenticates an encrypted relay packet. Returns null on wrong
- * key/code, corrupted ciphertext, or invalid schema.
+ * Decrypts and authenticates an AES-GCM relay packet. Returns null on wrong
+ * key/code, corrupted ciphertext, unsupported algorithm, or invalid schema.
  */
 export async function decryptRelayPayload(
   packet: EncryptedRelayPacket,
   secret: string,
 ): Promise<RelayWireMessage | null> {
-  if (!packet || packet.v !== 1 || typeof packet.iv !== 'string' || typeof packet.ct !== 'string') {
+  if (
+    !packet ||
+    packet.v !== 1 ||
+    packet.alg !== 'aes-gcm' ||
+    typeof packet.iv !== 'string' ||
+    typeof packet.ct !== 'string'
+  ) {
+    return null;
+  }
+  if (!hasWebCryptoSubtle()) {
     return null;
   }
 
@@ -337,36 +286,13 @@ export async function decryptRelayPayload(
     const iv = base64ToBytes(packet.iv);
     const ct = base64ToBytes(packet.ct);
     const decoder = new TextDecoder();
-    let jsonText: string;
-
-    if (packet.alg === 'aes-gcm') {
-      if (!hasWebCryptoSubtle()) return null;
-      const key = await deriveAesGcmKey(secret);
-      const plainBuf = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: new Uint8Array(iv) },
-        key,
-        new Uint8Array(ct),
-      );
-      jsonText = decoder.decode(plainBuf);
-    } else if (packet.alg === 'fallback') {
-      if (ct.length < 8) return null;
-      const cipher = ct.subarray(0, ct.length - 8);
-      const receivedTag = ct.subarray(ct.length - 8);
-      const expectedTag = fallbackMacTag(secret, iv, cipher);
-      let diff = 0;
-      for (let i = 0; i < 8; i += 1) {
-        diff |= receivedTag[i] ^ expectedTag[i];
-      }
-      if (diff !== 0) return null;
-      const stream = fallbackKeystream(secret, iv, cipher.length);
-      const plain = new Uint8Array(cipher.length);
-      for (let i = 0; i < cipher.length; i += 1) {
-        plain[i] = cipher[i] ^ stream[i];
-      }
-      jsonText = decoder.decode(plain);
-    } else {
-      return null;
-    }
+    const key = await deriveAesGcmKey(secret);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv) },
+      key,
+      new Uint8Array(ct),
+    );
+    const jsonText = decoder.decode(plainBuf);
 
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.senderId !== 'string' || !parsed.senderId) {
@@ -732,13 +658,12 @@ export function createSupabaseRelayTransport(
 
 /**
  * End-to-end encrypted Mobile <-> PC cross-device alert relay.
- * Transmits ONLY compact alert metadata — zero audio is ever transmitted.
+ * Transmits ONLY compact alert metadata; zero audio is ever transmitted.
  */
 export class DeviceRelay {
   private readonly selfPeerId: string;
   private readonly getSupabaseClient?: () => SupabaseClient | null;
   private readonly transportFactory?: (channelName: string) => RelayTransport;
-  private readonly forceFallbackCrypto: boolean;
   private readonly stateListeners = new Set<(state: RelayState) => void>();
   private readonly alertListeners = new Set<(alert: AlertEvent) => void>();
   private readonly dismissListeners = new Set<(event: RelayDismissEvent) => void>();
@@ -757,7 +682,6 @@ export class DeviceRelay {
     this.selfPeerId = options.deviceId ?? createPeerId();
     this.getSupabaseClient = options.getSupabaseClient;
     this.transportFactory = options.transportFactory;
-    this.forceFallbackCrypto = Boolean(options.forceFallbackCrypto);
 
     this.state = {
       ...DEFAULT_RELAY_STATE,
@@ -1040,9 +964,7 @@ export class DeviceRelay {
     };
 
     try {
-      const packet = await encryptRelayPayload(wireMessage, this.activeSecret, {
-        forceFallback: this.forceFallbackCrypto,
-      });
+      const packet = await encryptRelayPayload(wireMessage, this.activeSecret);
       await this.activeTransport.send(packet);
       return true;
     } catch {
@@ -1080,9 +1002,7 @@ export class DeviceRelay {
         };
 
     try {
-      const packet = await encryptRelayPayload(wireMessage, this.activeSecret, {
-        forceFallback: this.forceFallbackCrypto,
-      });
+      const packet = await encryptRelayPayload(wireMessage, this.activeSecret);
       await this.activeTransport.send(packet);
       return true;
     } catch {

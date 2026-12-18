@@ -142,7 +142,7 @@ describe('DeviceRelay E2E crypto & room codes', () => {
     expect(wrongCode).toBeNull();
   });
 
-  it('round-trips fallback crypto and rejects wrong codes or tampered ciphertext', async () => {
+  it('rejects non-AES-GCM packets and tampered ciphertext', async () => {
     const message: RelayWireAlertMessage = {
       kind: 'alert',
       senderId: 'peer-1',
@@ -151,17 +151,36 @@ describe('DeviceRelay E2E crypto & room codes', () => {
       alert: makeAlert({ id: 'evt-fb-1', triggerId: 'smoke_fire', label: 'Smoke & fire alarm' }),
     };
 
-    const packet = await encryptRelayPayload(message, 'H9P2QX', { forceFallback: true });
-    expect(packet.alg).toBe('fallback');
+    const packet = await encryptRelayPayload(message, 'H9P2QX');
+    expect(packet.alg).toBe('aes-gcm');
     expect(packet.ct).not.toContain('Smoke');
 
-    const decoded = await decryptRelayPayload(packet, 'H9P2QX');
-    expect(decoded).toEqual(message);
-
+    expect(
+      await decryptRelayPayload({ ...packet, alg: 'fallback' as 'aes-gcm' }, 'H9P2QX'),
+    ).toBeNull();
     expect(await decryptRelayPayload(packet, 'BADKEY')).toBeNull();
     expect(
       await decryptRelayPayload({ ...packet, ct: packet.ct.slice(0, -2) + 'AA' }, 'H9P2QX'),
     ).toBeNull();
+  });
+
+  it('fails closed when Web Crypto subtle is unavailable', async () => {
+    const message: RelayWireAlertMessage = {
+      kind: 'alert',
+      senderId: 'peer-1',
+      sourceDeviceName: 'Kitchen Tablet',
+      sentAtMs: 1_760_000_000_000,
+      alert: makeAlert({ id: 'evt-nocrypto', triggerId: 'knock', label: 'Door knock' }),
+    };
+
+    vi.stubGlobal('crypto', {});
+    try {
+      await expect(encryptRelayPayload(message, 'H9P2QX')).rejects.toThrow(
+        /Web Crypto API unavailable/i,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -1,20 +1,9 @@
--- ============================================================================
--- HuliHoot Complete Supabase Setup (Idempotent, Metadata Only — Zero Raw Audio)
--- ============================================================================
--- Paste and run this entire script ONCE in Supabase Dashboard -> SQL Editor.
+-- HuliHoot Supabase Setup (Idempotent, Metadata Only, Zero Raw Audio)
+-- Run this script once in Supabase Dashboard -> SQL Editor.
 --
 -- After running this SQL:
--- 1. Create the presentation demo account in Supabase Dashboard:
---      Authentication -> Users -> Add user -> Create new user
---      Email:    demo@hulihoot.app
---      Password: <use the VITE_DEMO_PASSWORD configured on Vercel>
---      Check:    "Auto Confirm User" -> Create user
--- 2. (Recommended for live demos) Allow instant new-user sign-ups without email delay:
---      Authentication -> Providers -> Email -> toggle OFF "Confirm email" -> Save
--- 3. Add your live URL(s) under Authentication -> URL Configuration -> Redirect URLs:
---      https://hulihoot.vercel.app
---      https://hulihoot.site (once connected)
--- ============================================================================
+-- 1. Add your deployed URL(s) under Authentication -> URL Configuration -> Redirect URLs.
+-- 2. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.
 
 -- 1. Base Privacy-First Cloud Sync Schema (001)
 create table if not exists public.user_preferences (
