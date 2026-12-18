@@ -1,0 +1,324 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 400" width="1600" height="400" role="img" aria-label="HuliHoot: Visual and vibration alerts for everyday sounds in your browser, completely private and offline">
+  <style>
+    .surface {
+      fill: #f7f6f2;
+      stroke: #e4e1d8;
+      stroke-width: 1;
+    }
+    .divider {
+      stroke: #e4e1d8;
+      stroke-width: 1;
+    }
+    .icon-tile {
+      fill: #ffffff;
+      stroke: #e4e1d8;
+      stroke-width: 1.5;
+    }
+    .owl-ink {
+      fill: none;
+      stroke: #161616;
+      stroke-width: 3.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .owl-beak {
+      fill: none;
+      stroke: #b45309;
+      stroke-width: 3.4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .owl-eye {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: owl-blink 6s ease-in-out infinite;
+    }
+    .wordmark {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 74px;
+      font-weight: 700;
+      letter-spacing: -2.2px;
+      fill: #161616;
+    }
+    .subtitle {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 25px;
+      font-weight: 400;
+      letter-spacing: -0.2px;
+      fill: #595854;
+    }
+    .alert-card {
+      fill: #ffffff;
+      stroke: #b45309;
+      stroke-width: 2;
+    }
+    .glyph-bg {
+      fill: #f5e9df;
+    }
+    .alert-title {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 23px;
+      font-weight: 600;
+      letter-spacing: -0.25px;
+      fill: #161616;
+    }
+    .alert-meta {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 400;
+      fill: #595854;
+    }
+    .btn-primary {
+      fill: #161616;
+    }
+    .btn-primary-label {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 600;
+      fill: #ffffff;
+    }
+    .btn-secondary {
+      fill: #ffffff;
+      stroke: #c9c5b8;
+      stroke-width: 1;
+    }
+    .btn-secondary-label {
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 600;
+      fill: #161616;
+    }
+    .bar {
+      fill: #c9c5b8;
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: wave-pulse 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .b0 { animation-delay: -6.0s; }
+    .b1 { animation-delay: -5.985s; }
+    .b2 { animation-delay: -5.97s; }
+    .b3 { animation-delay: -5.955s; }
+    .b4 { animation-delay: -5.94s; }
+    .b5 { animation-delay: -5.925s; }
+    .b6 { animation-delay: -5.91s; }
+    .b7 { animation-delay: -5.895s; }
+    .b8 { animation-delay: -5.88s; }
+    .b9 { animation-delay: -5.865s; }
+    .b10 { animation-delay: -5.85s; }
+    .b11 { animation-delay: -5.835s; }
+    .b12 { animation-delay: -5.82s; }
+    .b13 { animation-delay: -5.805s; }
+    .b14 { animation-delay: -5.79s; }
+    .b15 { animation-delay: -5.775s; }
+    .b16 { animation-delay: -5.76s; }
+    .b17 { animation-delay: -5.745s; }
+    .b18 { animation-delay: -5.73s; }
+    .b19 { animation-delay: -5.715s; }
+    .b20 { animation-delay: -5.7s; }
+    .b21 { animation-delay: -5.685s; }
+    .b22 { animation-delay: -5.67s; }
+    .b23 { animation-delay: -5.655s; }
+    .b24 { animation-delay: -5.64s; }
+    .b25 { animation-delay: -5.625s; }
+    .b26 { animation-delay: -5.61s; }
+    .b27 { animation-delay: -5.595s; }
+    .b28 { animation-delay: -5.58s; }
+    .b29 { animation-delay: -5.565s; }
+    .b30 { animation-delay: -5.55s; }
+    .b31 { animation-delay: -5.535s; }
+    .b32 { animation-delay: -5.52s; }
+    .b33 { animation-delay: -5.505s; }
+    .b34 { animation-delay: -5.49s; }
+    .b35 { animation-delay: -5.475s; }
+    .b36 { animation-delay: -5.46s; }
+    .b37 { animation-delay: -5.445s; }
+    .b38 { animation-delay: -5.43s; }
+    .b39 { animation-delay: -5.415s; }
+    .b40 { animation-delay: -5.4s; }
+    .b41 { animation-delay: -5.385s; }
+    .b42 { animation-delay: -5.37s; }
+    .b43 { animation-delay: -5.355s; }
+    .b44 { animation-delay: -5.34s; }
+    .b45 { animation-delay: -5.325s; }
+    .b46 { animation-delay: -5.31s; }
+    .b47 { animation-delay: -5.295s; }
+
+    .card-1 {
+      animation: card-one 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .card-2 {
+      animation: card-two 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .got-it-1 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: press-one 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+    .got-it-2 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: press-two 6s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+    }
+
+    @keyframes wave-pulse {
+      0%, 10% { transform: scaleY(0.45); fill: #c9c5b8; }
+      17% { transform: scaleY(1.06); fill: #b45309; }
+      26% { transform: scaleY(0.56); fill: #c78b52; }
+      36%, 56% { transform: scaleY(0.42); fill: #c9c5b8; }
+      66% { transform: scaleY(1.04); fill: #b45309; }
+      76% { transform: scaleY(0.54); fill: #c78b52; }
+      88%, 100% { transform: scaleY(0.45); fill: #c9c5b8; }
+    }
+
+    @keyframes card-one {
+      0%, 16% { opacity: 0; transform: translateY(10px); }
+      22%, 47% { opacity: 1; transform: translateY(0px); }
+      53%, 100% { opacity: 0; transform: translateY(-6px); }
+    }
+
+    @keyframes press-one {
+      0%, 43%, 48%, 100% { transform: scale(1); }
+      45.5% { transform: scale(0.96); }
+    }
+
+    @keyframes card-two {
+      0%, 65% { opacity: 0; transform: translateY(10px); }
+      71%, 92% { opacity: 1; transform: translateY(0px); }
+      97%, 100% { opacity: 0; transform: translateY(-6px); }
+    }
+
+    @keyframes press-two {
+      0%, 88%, 93%, 100% { transform: scale(1); }
+      90.5% { transform: scale(0.96); }
+    }
+
+    @keyframes owl-blink {
+      0%, 44%, 52%, 100% { transform: scaleY(1); }
+      47.5% { transform: scaleY(0.12); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .bar { animation: none; transform: scaleY(0.75); fill: #b45309; }
+      .card-1 { animation: none; opacity: 1; transform: none; }
+      .card-2 { animation: none; opacity: 0; }
+      .got-it-1, .got-it-2 { animation: none; transform: none; }
+      .owl-eye { animation: none; transform: scaleY(1); }
+    }
+  </style>
+
+  <!-- Single flat HuliHoot warm paper surface -->
+  <rect class="surface" x="1" y="1" width="1598" height="398" rx="24" />
+
+  <!-- Left Zone: Brand lockup + plain-language copy -->
+  <g transform="translate(88, 108)">
+    <rect class="icon-tile" x="0" y="0" width="84" height="84" rx="20" />
+    <g transform="translate(14, 14) scale(1.167)">
+      <path class="owl-ink" d="M8 15 L16 9.5 L24 15 L32 9.5 L40 15" />
+      <circle class="owl-ink owl-eye" cx="16.5" cy="25" r="7" />
+      <circle class="owl-ink owl-eye" cx="31.5" cy="25" r="7" />
+      <path class="owl-beak" d="M21.25 33.5 L24 37.5 L26.75 33.5" />
+    </g>
+    <text class="wordmark" x="108" y="67">HuliHoot</text>
+
+    <text class="subtitle" x="2" y="136">Visual and vibration alerts for everyday sounds</text>
+    <text class="subtitle" x="2" y="172">in your browser, completely private and offline.</text>
+  </g>
+
+  <!-- Subtle architectural vertical hairline -->
+  <line class="divider" x1="936" y1="64" x2="936" y2="336" />
+
+  <!-- Right Zone: Real 48-bar ListenInstrument waveform above real ActiveAlertCard -->
+  <g>
+    <!-- Exact 48-bar HuliHoot waveform -->
+    <g>
+      <rect class="bar b0" x="1018.0" y="99.1" width="3.5" height="17.8" rx="1.75" />
+      <rect class="bar b1" x="1027.5" y="96.8" width="3.5" height="22.3" rx="1.75" />
+      <rect class="bar b2" x="1036.9" y="93.5" width="3.5" height="29.0" rx="1.75" />
+      <rect class="bar b3" x="1046.3" y="95.7" width="3.5" height="24.6" rx="1.75" />
+      <rect class="bar b4" x="1055.8" y="90.7" width="3.5" height="34.6" rx="1.75" />
+      <rect class="bar b5" x="1065.2" y="85.7" width="3.5" height="44.7" rx="1.75" />
+      <rect class="bar b6" x="1074.7" y="79.5" width="3.5" height="57.0" rx="1.75" />
+      <rect class="bar b7" x="1084.2" y="76.1" width="3.5" height="63.8" rx="1.75" />
+      <rect class="bar b8" x="1093.6" y="81.2" width="3.5" height="53.7" rx="1.75" />
+      <rect class="bar b9" x="1103.0" y="76.7" width="3.5" height="62.6" rx="1.75" />
+      <rect class="bar b10" x="1112.5" y="84.0" width="3.5" height="48.1" rx="1.75" />
+      <rect class="bar b11" x="1122.0" y="87.3" width="3.5" height="41.4" rx="1.75" />
+      <rect class="bar b12" x="1131.4" y="85.1" width="3.5" height="45.8" rx="1.75" />
+      <rect class="bar b13" x="1140.8" y="90.1" width="3.5" height="35.8" rx="1.75" />
+      <rect class="bar b14" x="1150.3" y="92.9" width="3.5" height="30.2" rx="1.75" />
+      <rect class="bar b15" x="1159.8" y="86.8" width="3.5" height="42.5" rx="1.75" />
+      <rect class="bar b16" x="1169.2" y="80.0" width="3.5" height="55.9" rx="1.75" />
+      <rect class="bar b17" x="1178.7" y="84.5" width="3.5" height="47.0" rx="1.75" />
+      <rect class="bar b18" x="1188.1" y="91.2" width="3.5" height="33.5" rx="1.75" />
+      <rect class="bar b19" x="1197.5" y="95.7" width="3.5" height="24.6" rx="1.75" />
+      <rect class="bar b20" x="1207.0" y="88.5" width="3.5" height="39.1" rx="1.75" />
+      <rect class="bar b21" x="1216.5" y="81.7" width="3.5" height="52.6" rx="1.75" />
+      <rect class="bar b22" x="1225.9" y="77.8" width="3.5" height="60.4" rx="1.75" />
+      <rect class="bar b23" x="1235.3" y="84.0" width="3.5" height="48.1" rx="1.75" />
+      <rect class="bar b24" x="1244.8" y="76.1" width="3.5" height="63.8" rx="1.75" />
+      <rect class="bar b25" x="1254.2" y="79.5" width="3.5" height="57.0" rx="1.75" />
+      <rect class="bar b26" x="1263.7" y="87.3" width="3.5" height="41.4" rx="1.75" />
+      <rect class="bar b27" x="1273.2" y="96.8" width="3.5" height="22.3" rx="1.75" />
+      <rect class="bar b28" x="1282.6" y="99.1" width="3.5" height="17.8" rx="1.75" />
+      <rect class="bar b29" x="1292.0" y="91.2" width="3.5" height="33.5" rx="1.75" />
+      <rect class="bar b30" x="1301.5" y="85.1" width="3.5" height="45.8" rx="1.75" />
+      <rect class="bar b31" x="1311.0" y="89.5" width="3.5" height="36.9" rx="1.75" />
+      <rect class="bar b32" x="1320.4" y="93.5" width="3.5" height="29.0" rx="1.75" />
+      <rect class="bar b33" x="1329.8" y="95.2" width="3.5" height="25.7" rx="1.75" />
+      <rect class="bar b34" x="1339.3" y="87.3" width="3.5" height="41.4" rx="1.75" />
+      <rect class="bar b35" x="1348.8" y="81.2" width="3.5" height="53.7" rx="1.75" />
+      <rect class="bar b36" x="1358.2" y="77.2" width="3.5" height="61.5" rx="1.75" />
+      <rect class="bar b37" x="1367.7" y="75.0" width="3.5" height="66.0" rx="1.75" />
+      <rect class="bar b38" x="1377.1" y="82.3" width="3.5" height="51.4" rx="1.75" />
+      <rect class="bar b39" x="1386.5" y="77.8" width="3.5" height="60.4" rx="1.75" />
+      <rect class="bar b40" x="1396.0" y="78.9" width="3.5" height="58.2" rx="1.75" />
+      <rect class="bar b41" x="1405.5" y="85.7" width="3.5" height="44.7" rx="1.75" />
+      <rect class="bar b42" x="1414.9" y="90.1" width="3.5" height="35.8" rx="1.75" />
+      <rect class="bar b43" x="1424.3" y="88.5" width="3.5" height="39.1" rx="1.75" />
+      <rect class="bar b44" x="1433.8" y="92.9" width="3.5" height="30.2" rx="1.75" />
+      <rect class="bar b45" x="1443.2" y="95.2" width="3.5" height="25.7" rx="1.75" />
+      <rect class="bar b46" x="1452.7" y="97.4" width="3.5" height="21.2" rx="1.75" />
+      <rect class="bar b47" x="1462.2" y="99.7" width="3.5" height="16.7" rx="1.75" />
+    </g>
+
+    <!-- Beat 1: Real ActiveAlertCard (Door knock & loud thud) -->
+    <g class="card-1">
+      <g transform="translate(996, 166)">
+        <rect class="alert-card" x="0" y="0" width="496" height="162" rx="22" />
+        <rect class="glyph-bg" x="18" y="18" width="44" height="44" rx="12" />
+        <g transform="translate(28, 28) scale(1)">
+          <path fill="#b45309" fill-rule="evenodd" d="M5 22V6C5 4.1144 5 3.1716 5.5858 2.5858C6.1716 2 7.1144 2 9 2H15C16.8856 2 17.8284 2 18.4142 2.5858C19 3.1716 19 4.1144 19 6V22H5Z" clip-rule="evenodd" opacity=".5"/><path fill="#b45309" d="M22 21.2496C22.4141 21.2496 22.7498 21.5856 22.75 21.9996C22.75 22.4138 22.4142 22.7496 22 22.7496H2C1.58579 22.7496 1.25 22.4138 1.25 21.9996C1.2502 21.5856 1.58591 21.2496 2 21.2496H22Z"/><path fill="#b45309" d="M15.5 11.65C15.9693 11.65 16.3504 12.0304 16.3506 12.4996C16.3506 12.969 15.9694 13.3502 15.5 13.3502C15.0308 13.35 14.6504 12.9689 14.6504 12.4996C14.6506 12.0305 15.0309 11.6502 15.5 11.65Z"/>
+        </g>
+        <text class="alert-title" x="76" y="38">Door knock &amp; loud thud</text>
+        <text class="alert-meta" x="76" y="62">Heard just now</text>
+
+        <g class="got-it-1">
+          <rect class="btn-primary" x="18" y="96" width="224" height="46" rx="12" />
+          <text class="btn-primary-label" x="130" y="125" text-anchor="middle">Got it</text>
+        </g>
+        <rect class="btn-secondary" x="254" y="96" width="224" height="46" rx="12" />
+        <text class="btn-secondary-label" x="366" y="125" text-anchor="middle">False alarm</text>
+      </g>
+    </g>
+
+    <!-- Beat 2: Real ActiveAlertCard (Doorbell & Chime) -->
+    <g class="card-2">
+      <g transform="translate(996, 166)">
+        <rect class="alert-card" x="0" y="0" width="496" height="162" rx="22" />
+        <rect class="glyph-bg" x="18" y="18" width="44" height="44" rx="12" />
+        <g transform="translate(28, 28) scale(1)">
+          <path fill="#b45309" d="M18.75 9v.704c0 .845.24 1.671.692 2.374l1.108 1.723c1.011 1.574.239 3.713-1.52 4.21a25.8 25.8 0 0 1-14.06 0c-1.759-.497-2.531-2.636-1.52-4.21l1.108-1.723a4.4 4.4 0 0 0 .693-2.374V9c0-3.866 3.022-7 6.749-7s6.75 3.134 6.75 7" opacity=".5"/><path fill="#b45309" d="M12.75 6a.75.75 0 0 0-1.5 0v4a.75.75 0 0 0 1.5 0zM7.243 18.545a5.002 5.002 0 0 0 9.513 0c-3.145.59-6.367.59-9.513 0"/>
+        </g>
+        <text class="alert-title" x="76" y="38">Doorbell &amp; Chime</text>
+        <text class="alert-meta" x="76" y="62">Heard just now</text>
+
+        <g class="got-it-2">
+          <rect class="btn-primary" x="18" y="96" width="224" height="46" rx="12" />
+          <text class="btn-primary-label" x="130" y="125" text-anchor="middle">Got it</text>
+        </g>
+        <rect class="btn-secondary" x="254" y="96" width="224" height="46" rx="12" />
+        <text class="btn-secondary-label" x="366" y="125" text-anchor="middle">False alarm</text>
+      </g>
+    </g>
+  </g>
+</svg>

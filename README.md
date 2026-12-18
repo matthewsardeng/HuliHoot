@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/media/hulihoot-banner.png" alt="HuliHoot: Visual and vibration alerts for everyday sounds in your browser, completely private and offline" width="100%" />
+  <img src="./docs/media/hulihoot-banner.svg" alt="HuliHoot: Visual and vibration alerts for everyday sounds in your browser, completely private and offline" width="100%" />
 </p>
 
 <p align="center">
