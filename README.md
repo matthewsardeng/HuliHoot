@@ -1,16 +1,57 @@
-# HuliHoot
+<p align="center">
+  <img src="./docs/media/hulihoot-banner.png" alt="HuliHoot: Private, offline-first visual sound awareness in your browser using on-device AI and DSP" width="100%" />
+</p>
 
-Offline-first, privacy-preserving visual sound awareness PWA for desktop and mobile. Built with React, TypeScript, Vite, Tailwind CSS, on-device WebAssembly MediaPipe YAMNet, and deterministic 32-band DSP calibration.
+<p align="center">
+  <a href="https://hulihoot.vercel.app">Live Demo</a> |
+  <a href="./docs/USER_GUIDE.md">User Guide</a> |
+  <a href="./supabase/README.md">Supabase Setup</a> |
+  <a href="./NOTICE.md">Third-Party Notices</a>
+</p>
+
+> **Concept Preview:** HuliHoot is an active prototype demonstrating private, on-device visual sound awareness in the browser, built as the foundation for a fuller future project. Detection accuracy varies with microphone hardware, distance, and room acoustics. HuliHoot is an assistive aid only and does not replace certified smoke, fire, or carbon monoxide alarms.
+
+## Preview
+
+<p align="center">
+  <img src="./docs/media/hulihoot-desktop.png" alt="HuliHoot desktop light mode interface" width="68%" />
+  <img src="./docs/media/hulihoot-mobile-dark.png" alt="HuliHoot mobile dark mode interface" width="26%" />
+</p>
+
+## What HuliHoot Does
+
+- **Classify room sounds on-device:** Runs MediaPipe YAMNet WebAssembly and deterministic 32-band DSP inside a dedicated Web Worker with zero audio uploads.
+- **Alert across visual, haptic, and audio channels:** Combines screen edge flashes, OLED Desk Standby, mobile vibration, optional chimes, and OS notifications.
+- **Learn custom sounds privately:** Records a 2-second sample locally to create an irreversible 32-band spectral vector without storing playable audio.
+- **Relay alerts from phone to PC:** Pairs devices via QR code or 6-character code using client-side Web Crypto AES-GCM encryption over ephemeral broadcast channels.
+- **Work offline in Guest Mode:** Runs 100% locally in IndexedDB with zero external runtime requests unless you opt in to Supabase metadata sync.
 
 ## Quick Start
+
+Try the hosted PWA at [hulihoot.vercel.app](https://hulihoot.vercel.app), or run it locally:
 
 ```bash
 pnpm install
 pnpm dev
-pnpm build
 ```
 
-## Verification Commands
+Open `http://localhost:5173`, allow microphone access, and tap **Start listening**.
+
+## Requirements
+
+- A modern browser with WebAssembly and `getUserMedia` support (Chrome, Edge, Firefox, or Safari).
+- **HTTPS or `localhost`:** Required by browsers for microphone capture, Service Worker offline caching, and Web Crypto AES-GCM device pairing.
+- **Optional Cloud Sync / Relay:** Leave `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` empty for 100% offline Guest Mode, or configure Supabase using [supabase/README.md](./supabase/README.md).
+
+## Guides & Docs
+
+- [User Guide](./docs/USER_GUIDE.md): Setup, room calibration, custom sounds, phone-to-PC pairing, keyboard shortcuts, and troubleshooting.
+- [Supabase Setup](./supabase/README.md): Optional metadata-only cloud sync schema, RLS policies, and Realtime Broadcast relay.
+- [Third-Party Notices](./NOTICE.md): Model and open-source library attributions.
+
+## Development & Verification
+
+Requires Node.js 22+ and `pnpm`.
 
 ```bash
 pnpm typecheck
@@ -20,32 +61,6 @@ pnpm verify:model
 pnpm verify:prod
 ```
 
-## Architecture
+## License
 
-- **On-Device Audio Classification**: Runs MediaPipe YAMNet WASM (`public/models/`) alongside deterministic 32-band DSP filtering inside a dedicated Web Worker, keeping UI rendering responsive and raw audio in volatile memory.
-- **Local Storage**: Persists alert history, sensitivity settings, and custom 32-band sound signatures locally in IndexedDB.
-- **Multi-Modal Alerts**: Delivers visual banners, screen flash, OLED standby wake cues, browser notifications, and mobile vibration patterns.
-- **Optional Cloud Sync**: Supports opt-in, metadata-only Supabase sync for alert history and irreversible 32-band vectors (never raw audio). See [supabase/README.md](./supabase/README.md) for schema and setup.
-
-## Production Deployment
-
-Deploy as a static HTTPS site on Vercel using the repository's [vercel.json](./vercel.json) (which sets immutable model/WASM caching, service worker and manifest revalidation, security headers, and SPA rewrites).
-
-- **Optional environment variables**: Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Vercel project settings to enable opt-in cloud sync.
-- **Guest Mode default**: When those variables are unset, HuliHoot runs 100% locally in offline Guest Mode with zero external runtime requests.
-
-## Real-Device Release Checklist
-
-Verify on both a **Laptop** and **Android Chrome standalone PWA** (installed via "Add to Home screen"):
-
-- [ ] **Wooden door knocks vs. desk noise**: Triggers reliably on wooden door knocks while ignoring keyboard typing and mouse clicks.
-- [ ] **Ringtone / appliance beep**: Detects phone ringtones and high-pitched beeps cleanly.
-- [ ] **Fan / music suppression**: Stays quiet under steady fan noise and background music without false positives.
-- [ ] **Airplane Mode cold reload**: Closes and reopens the installed PWA offline with Airplane Mode enabled; app shell and YAMNet WASM load from cache and continue monitoring.
-- [ ] **Optional Supabase sync** *(when configured)*: Sign in, verify metadata/vector sync, test data export, and verify account deletion clears remote data.
-
-## Privacy & Attribution
-
-- Microphone audio is processed solely in volatile browser memory (~40 ms ring buffers) and never recorded or uploaded.
-- Optional Supabase sync stores only explicit opt-in alert metadata and irreversible 32-band numeric sound vectors.
-- Third-party model and library attributions live in [NOTICE.md](./NOTICE.md).
+Licensed under the MIT License (`MIT`). See [LICENSE](./LICENSE).
