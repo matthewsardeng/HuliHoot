@@ -13,6 +13,8 @@
 
 ## Preview
 
+https://github.com/user-attachments/assets/f2d334a3-5074-4fa4-a6c3-1f3c67a02a6e
+
 <p align="center">
   <img src="./docs/media/hulihoot-desktop.png" alt="HuliHoot desktop light mode interface" width="68%" />
   <img src="./docs/media/hulihoot-mobile-dark.png" alt="HuliHoot mobile dark mode interface" width="26%" />
