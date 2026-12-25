@@ -13,7 +13,7 @@
 
 ## Preview
 
-https://github.com/user-attachments/assets/f2d334a3-5074-4fa4-a6c3-1f3c67a02a6e
+https://github.com/user-attachments/assets/83e7c290-9ab1-4e81-adef-a5838c4f94c8
 
 ## What HuliHoot Does
 
