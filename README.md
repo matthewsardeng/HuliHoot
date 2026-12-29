@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://hulihoot.vercel.app">Try HuliHoot</a> &nbsp;&middot;&nbsp;
-  <a href="./docs/USER_GUIDE.md">User guide</a> &nbsp;&middot;&nbsp;
-  <a href="./supabase/README.md">Cloud setup</a> &nbsp;&middot;&nbsp;
-  <a href="./NOTICE.md">Notices</a>
+  <a href="https://hulihoot.vercel.app"><img src="https://img.shields.io/badge/Try%20HuliHoot-B45309?style=flat&logo=vercel&logoColor=white" alt="Try HuliHoot" /></a>
+  <a href="./docs/USER_GUIDE.md"><img src="https://img.shields.io/badge/User%20Guide-161616?style=flat&logo=readthedocs&logoColor=white" alt="User Guide" /></a>
+  <a href="./supabase/README.md"><img src="https://img.shields.io/badge/Optional%20Cloud%20Setup-3ECF8E?style=flat&logo=supabase&logoColor=white" alt="Optional Cloud Setup" /></a>
+  <a href="./NOTICE.md"><img src="https://img.shields.io/badge/Third--Party%20Notices-595854?style=flat&logo=opensourceinitiative&logoColor=white" alt="Third-Party Notices" /></a>
 </p>
 
 > **Concept preview:** HuliHoot is an early prototype for private, in-browser sound awareness. Accuracy depends on your microphone, distance, and room noise. It is an everyday helper and does not replace a certified smoke, fire, or carbon monoxide alarm.
